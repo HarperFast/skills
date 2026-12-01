@@ -26,6 +26,10 @@ export function hasProblems(problems) {
 
 // `restored` and `fixed` report what the first body got wrong, which is what
 // a reviewer of the repaired rule needs to check.
+//
+// `format` turns the model's body into the one that will be written. The
+// checks run on that, since formatting can break a fact the model wrote whole,
+// and validate-generated reads the formatted file.
 export async function regenerateFaithfully({
 	conversation,
 	previousBody,
@@ -33,6 +37,7 @@ export async function regenerateFaithfully({
 	mustCover = [],
 	allowDropped = [],
 	maxRepairs = DEFAULT_MAX_REPAIRS,
+	format = (body) => body,
 }) {
 	const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0 };
 	const addUsage = (callUsage = {}) => {
@@ -46,8 +51,9 @@ export async function regenerateFaithfully({
 		result = await conversation.generate();
 		addUsage(result.usage);
 		for (;;) {
+			const body = format(result.body);
 			const problems = checkBody({
-				body: result.body,
+				body,
 				previousBody,
 				source,
 				mustCover,
@@ -61,7 +67,7 @@ export async function regenerateFaithfully({
 				];
 				return {
 					ok: true,
-					body: result.body,
+					body,
 					repairs,
 					restored,
 					fixed: firstProblems.invalid,

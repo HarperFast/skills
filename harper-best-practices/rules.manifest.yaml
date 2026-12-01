@@ -738,7 +738,7 @@ rules:
       - deploying-from-ci
 
   - rule: deploying-from-ci
-    description: How to deploy a Harper application from GitHub Actions with OIDC trusted publishing, so CI stores no Harper credential, including the one-command setup with `harper deploy setup=true provider=github-actions`.
+    description: How to deploy a Harper application from GitHub Actions with OIDC trusted publishing, so CI stores no Harper credential, including the one-command setup with `harper deploy setup=true provider=github-actions`, and the Actions event policy a public repository needs for PR previews.
     category: ops
     priority: 4
     order: 2
@@ -772,8 +772,6 @@ rules:
       - path: learn/developers/deploying-from-ci.md
         section: 'Operational notes'
         role: supplemental
-      # What a public repository needs for the preview workflow's
-      # `pull_request_target` runs, and when setup creates it for its starter.
       - path: learn/developers/deploying-from-ci.md
         section: 'Public repositories: allow `pull_request_target`'
         role: supplemental
@@ -853,10 +851,10 @@ rules:
       - 'alter_user'
       # The user setup creates, which an incident revocation deactivates.
       - '<project>-ci-deploy'
-      # The public-repository event policy: the event previews need, the
-      # setup flag that creates the policy without a terminal, and the rule
-      # type a hand-made policy needs.
-      - 'pull_request_target'
+      # The public-repository event policy: the name setup and the docs give
+      # it, the setup flag that creates it without a terminal, and the rule
+      # type a hand-made one needs.
+      - 'Allow Harper previews'
       - 'actions_policy=true'
       - 'restrict_action_events'
     cross_links:

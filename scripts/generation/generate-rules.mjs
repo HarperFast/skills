@@ -280,12 +280,15 @@ async function run(args, report) {
 				const asWritten = (candidate) => {
 					try {
 						const formatted = oxfmtString(withInsteadOf(candidate, entry.replaces));
-						return withInsteadOf(formatted, entry.replaces);
+						return withInsteadOf(formatted, entry.replaces).trim();
 					} catch (err) {
-						throw new StopRun(`${entry.rule}: formatting the body failed: ${err.message}`, {
-							skill: skill.dir,
-							rule: entry.rule,
-						});
+						throw new StopRun(
+							`${entry.rule}: formatting the body failed: ${err.stderr?.toString().trim() || err.message}`,
+							{
+								skill: skill.dir,
+								rule: entry.rule,
+							},
+						);
 					}
 				};
 				const outcome = await regenerateFaithfully({

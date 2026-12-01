@@ -5,23 +5,23 @@ metadata:
   mode: generate
   sources:
     - reference/v5/database/schema.md#Vector Indexing
-  sourceCommit: 1b103f864df3a0d8444297c00e752c29c2e7e82b
-  inputHash: 8f9270223df41d20
+  sourceCommit: d5093acc40fd0df19805919fca0add4a6487f41b
+  inputHash: d680d21e7f581ce5
 ---
 
-# Vector Indexing
+# Vector Indexing with HNSW
 
-Instructions for the agent to enable HNSW vector indexes on table fields and query them for similarity search in Harper.
+Instructions for the agent to enable HNSW vector indexes on table attributes and query them for similarity search in Harper.
 
 **Instead of:** Pinecone, Weaviate, pgvector. Use this rule rather than adding that service. See `harper-architecture`.
 
 ## When to Use
 
-Apply this rule when adding a vector similarity search capability to a Harper table — for example, storing text embeddings and querying for nearest neighbors, filtering by distance threshold, or combining vector search with record-level access control. See [adding-tables-with-schemas.md](adding-tables-with-schemas.md) for how to define the surrounding table schema.
+Apply this rule when adding a vector similarity search capability to a Harper table — for example, storing text embeddings and querying for nearest neighbors, filtering by distance threshold, or combining vector search with record-level access control. See [adding-tables-with-schemas.md](adding-tables-with-schemas.md) for how to define the table schema before adding a vector index.
 
 ## How It Works
 
-1. **Declare the vector index** on a `[Float]` field using `@indexed(type: "HNSW")`:
+1. **Declare the vector index on a `[Float]` attribute** using `@indexed(type: "HNSW")` in the schema:
 
    ```graphql
    type Document @table {
@@ -30,7 +30,7 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    }
    ```
 
-2. **Query nearest neighbors** using `Document.search()` with the `sort` parameter. Set `attribute` to the indexed field and `target` to the query vector:
+2. **Query nearest neighbors** using `Document.search()` with a `sort` descriptor. Set `attribute` to the indexed field and `target` to the query vector:
 
    ```javascript
    let results = Document.search({
@@ -39,7 +39,7 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    });
    ```
 
-3. **Combine with filter conditions** to narrow results before or during graph traversal. Selective conditions are automatically diverted to an exact-scan strategy:
+3. **Combine with filter conditions** to narrow results before or during graph traversal:
 
    ```javascript
    let results = Document.search({
@@ -49,7 +49,39 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    });
    ```
 
-4. **Apply a function predicate** using `vectorFilter` (JavaScript API only) for predicates not expressible as conditions. The function receives each candidate record and must return a synchronous boolean. Records are frozen:
+4. **Filter by distance threshold** using `target` on a condition with `lt` or `le`. This returns records within a similarity cutoff without ranking by distance:
+
+   ```javascript
+   let results = Document.search({
+   	conditions: {
+   		attribute: 'textEmbeddings',
+   		comparator: 'lt',
+   		value: 0.1,
+   		target: searchVector,
+   	},
+   });
+   ```
+
+5. **Include computed distance in results** by adding `'$distance'` to `select`:
+
+   ```javascript
+   let results = Document.search({
+   	select: ['name', '$distance'],
+   	sort: { attribute: 'textEmbeddings', target: searchVector },
+   	limit: 5,
+   });
+   ```
+
+6. **Override per-query search options** on the `sort` descriptor. Use `distance` to change the distance function and `ef` to tune the exploration budget:
+
+   ```javascript
+   let results = Document.search({
+   	sort: { attribute: 'textEmbeddings', target: searchVector, distance: 'dotProduct', ef: 200 },
+   	limit: 5,
+   });
+   ```
+
+7. **Apply a function predicate during traversal** using `vectorFilter`. The function receives each candidate record and must return a synchronous boolean. It must be side-effect free and fast:
 
    ```javascript
    let results = Document.search(
@@ -63,42 +95,7 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    );
    ```
 
-5. **Filter by distance threshold** using `target` directly on a condition alongside `comparator` and `value`. This returns matches within the threshold without using `sort`:
-
-   ```javascript
-   let results = Document.search({
-   	conditions: {
-   		attribute: 'textEmbeddings',
-   		comparator: 'lt',
-   		value: 0.1,
-   		target: searchVector,
-   	},
-   });
-   ```
-
-6. **Include computed distance** in results by adding `$distance` to `select`. Works with both `sort`-based ranking and threshold queries:
-
-   ```javascript
-   let results = Document.search({
-   	select: ['name', '$distance'],
-   	sort: { attribute: 'textEmbeddings', target: searchVector },
-   	limit: 5,
-   });
-   ```
-
-7. **Tune per-query search options** on the `sort` descriptor using `distance` and `ef`:
-
-   ```javascript
-   let results = Document.search({
-   	sort: { attribute: 'textEmbeddings', target: searchVector, distance: 'dotProduct', ef: 200 },
-   	limit: 5,
-   });
-   ```
-
-   - `distance` — overrides the index distance function: `"cosine"`, `"euclidean"`, or `"dotProduct"`.
-   - `ef` — overrides the search exploration budget. Higher values improve recall at the cost of latency.
-
-8. **Tune filtered traversal** when a `vectorFilter` is very selective. Filtered traversal is bounded by `ef * filterExpansion` nodes visited. Raise either knob to trade latency for recall:
+8. **Tune filtered traversal** when a selective `vectorFilter` exhausts the visit budget (`ef * filterExpansion` nodes). Raise `filterExpansion` or `ef` on the `sort` descriptor:
 
    ```javascript
    let results = Document.search(
@@ -111,30 +108,36 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    );
    ```
 
-9. **Configure HNSW index parameters** in the schema directive. Use the parameter table below to choose values:
+9. **Enforce row-level access control** using `rowFilter` on the search target. Attach it in an operation override before query planning runs:
 
-   ```graphql
-   type Document @table {
-   	id: Long @primaryKey
-   	textEmbeddings: [Float]
-   		@indexed(type: "HNSW", distance: "euclidean", optimizeRouting: 0, efConstructionSearch: 100)
+   ```javascript
+   function canReadReport(record, context) {
+   	const user = context.user;
+   	if (user?.role?.permission?.super_user) return true;
+   	return user?.username != null && record.ownerId != null && record.ownerId === user.username;
+   }
+
+   export class Reports extends tables.Reports {
+   	search(target) {
+   		target.rowFilter = canReadReport;
+   		return super.search(target);
+   	}
    }
    ```
 
-   | Parameter              | Default           | Description                                                                                      |
-   | ---------------------- | ----------------- | ------------------------------------------------------------------------------------------------ |
-   | `distance`             | `"cosine"`        | Distance function: `"cosine"`, `"euclidean"`, or `"dotProduct"`                                  |
-   | `efConstruction`       | `100`             | Max nodes explored during index construction. Higher = better recall, lower = better performance |
-   | `M`                    | `16`              | Preferred connections per graph layer                                                            |
-   | `optimizeRouting`      | `0.5`             | Heuristic aggressiveness for omitting redundant connections (0 = off, 1 = most aggressive)       |
-   | `mL`                   | computed from `M` | Normalization factor for level generation                                                        |
-   | `efConstructionSearch` | auto-scaled       | Max nodes explored during search. When unset, auto-scales with index size                        |
-   | `quantization`         | —                 | `"int8"` stores vectors quantized to int8                                                        |
-   | `filterExpansion`      | `24`              | Visit-budget multiplier for filtered search: visits at most `ef * filterExpansion` nodes         |
+   `rowFilter` participates in HNSW traversal — the caller receives the k nearest _matching_ records. It must be synchronous, side-effect free, and fast. It is not available through REST; set it only from the JavaScript API.
 
-   > Use `efConstructionSearch` (not `efSearchConstruction`). Changing `efConstructionSearch` on an existing index does not trigger a rebuild. Changing structural parameters (`distance`, `M`, `efConstruction`, `quantization`) does rebuild the index.
+10. **Configure HNSW index parameters** directly in the `@indexed` directive:
 
-10. **Enable vector quantization** with `quantization: "int8"` to reduce index size and memory usage. Graph navigation uses quantized distances; nearest-neighbor `sort` queries are re-ranked against full-precision vectors for exact results:
+    ```graphql
+    type Document @table {
+    	id: Long @primaryKey
+    	textEmbeddings: [Float]
+    		@indexed(type: "HNSW", distance: "euclidean", optimizeRouting: 0, efConstructionSearch: 100)
+    }
+    ```
+
+11. **Enable int8 quantization** to reduce index size and memory usage:
 
     ```graphql
     type Document @table {
@@ -143,33 +146,46 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
     }
     ```
 
+    Graph navigation uses quantized distances. Nearest-neighbor `sort` queries are re-ranked against full-precision vectors. Distance-threshold queries filter on approximate distance.
+
 ## Examples
 
-### Basic nearest-neighbor search
+### Full schema with custom HNSW parameters
 
 ```graphql
 type Document @table {
 	id: Long @primaryKey
-	textEmbeddings: [Float] @indexed(type: "HNSW")
+	textEmbeddings: [Float]
+		@indexed(type: "HNSW", distance: "euclidean", optimizeRouting: 0, efConstructionSearch: 100)
 }
 ```
 
+### Nearest-neighbor search with distance output
+
 ```javascript
 let results = Document.search({
+	select: ['name', '$distance'],
 	sort: { attribute: 'textEmbeddings', target: searchVector },
 	limit: 5,
 });
 ```
 
-### Filtered vector search with row-level access control
+### Filtered vector search with function predicate and tuned traversal
 
 ```javascript
-function canReadReport(record, context) {
-	const user = context.user;
-	if (user?.role?.permission?.super_user) return true;
-	return user?.username != null && record.ownerId != null && record.ownerId === user.username;
-}
+let results = Document.search(
+	{
+		sort: { attribute: 'textEmbeddings', target: searchVector, ef: 200, filterExpansion: 40 },
+		vectorFilter: (record) => record.category === 'rare',
+		limit: 10,
+	},
+	context,
+);
+```
 
+### Row-level access control with `rowFilter` and `eventFilter` on subscriptions
+
+```javascript
 export class Reports extends tables.Reports {
 	get(target) {
 		const context = this.getContext();
@@ -193,20 +209,24 @@ export class Reports extends tables.Reports {
 }
 ```
 
-### Custom HNSW parameters with cosine distance
-
-```graphql
-type Document @table {
-	id: Long @primaryKey
-	textEmbeddings: [Float]
-		@indexed(type: "HNSW", distance: "euclidean", optimizeRouting: 0, efConstructionSearch: 100)
-}
-```
-
 ## Notes
 
-- `vectorFilter` is available from the JavaScript API only — it cannot be expressed in a REST query string. It must be synchronous, side-effect free, and fast. Verdicts are memoized per query.
-- `rowFilter` is also JavaScript API only. It participates in HNSW traversal so callers receive the k nearest _matching_ records. It does not apply to direct primary-key `get` calls. Prefer indexed query conditions for predicates that can be expressed declaratively.
-- When a query passes no `ef` and the index does not explicitly configure `efConstructionSearch` (or `efConstruction`), the search budget auto-scales with index size.
-- Distance-threshold (`lt`/`le`) queries with `quantization: "int8"` filter on approximate distance, not re-ranked full-precision distance.
-- `$distance` is available in both `sort`-based ranking and `conditions`-based threshold queries.
+### HNSW Parameters
+
+| Parameter              | Default           | Description                                                                                |
+| ---------------------- | ----------------- | ------------------------------------------------------------------------------------------ |
+| `distance`             | `"cosine"`        | Distance function: `"cosine"`, `"euclidean"`, or `"dotProduct"`                            |
+| `efConstruction`       | `100`             | Max nodes explored during index construction. Higher = better recall                       |
+| `M`                    | `16`              | Preferred connections per graph layer                                                      |
+| `optimizeRouting`      | `0.5`             | Heuristic aggressiveness for omitting redundant connections (0 = off, 1 = most aggressive) |
+| `mL`                   | computed from `M` | Normalization factor for level generation                                                  |
+| `efConstructionSearch` | auto-scaled       | Max nodes explored during search. When unset, auto-scales with index size                  |
+| `quantization`         | —                 | `"int8"` stores vectors quantized to int8                                                  |
+| `filterExpansion`      | `24`              | Visit-budget multiplier for filtered search: visits at most `ef * filterExpansion` nodes   |
+
+- The correct parameter name is `efConstructionSearch` (not `efSearchConstruction`). Changing it on an existing index does not trigger a rebuild; only structural parameters (`distance`, `M`, `efConstruction`, `quantization`) rebuild the index when changed.
+- `vectorFilter` and `rowFilter` are JavaScript API only — they cannot be set through REST or query strings.
+- `rowFilter` does not apply to a direct primary-key `get`. Perform that check explicitly in a `get()` override.
+- A `target` on a condition requires `lt` or `le` as the comparator. Any other comparator with `target` is rejected with a 400.
+- `$distance` is not set by a threshold condition that another condition drives, or by one on a relationship path. Add a `sort` on the vector with the same `target` to select it in those cases.
+- When a subscription has a `rowFilter`, non-row events are withheld unless an `eventFilter` explicitly accepts them. Transaction and reload control events continue to pass.

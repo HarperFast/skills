@@ -12,7 +12,7 @@ metadata:
       updates?: object): Promise<Resource>`
     - >-
       reference/v5/resources/resource-api.md#`addTo(property: string, value:
-      number)`
+      number | bigint)`
     - reference/v5/components/javascript-environment.md#Module Formats
   sourceCommit: 0a29827da61afe7fff40ee8de87e1d4c2c286bea
   inputHash: 4f4e5f98986aef68

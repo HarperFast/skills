@@ -150,8 +150,7 @@ test('allow_dropped facts are not enforced', async () => {
 });
 
 test('the checks see the formatted body, and that is the body returned', async () => {
-	// A formatter that breaks `sort(property)` wherever it appears, as oxfmt
-	// does to some fenced snippets.
+	// A formatter that breaks `sort(property)`, as oxfmt does to some fences.
 	const format = (body) => body.replaceAll('`sort(property)`', '`sort(\n\tproperty)`');
 	const kept = valid('Use `limit(end)` and `sort(property)`.');
 	const conversation = scripted(kept, kept);
@@ -175,6 +174,21 @@ test('the checks see the formatted body, and that is the body returned', async (
 	});
 	assert.equal(accepted.ok, true);
 	assert.equal(accepted.body, tidy(kept));
+});
+
+test('a format error is thrown, not reported as a model error', async () => {
+	const format = () => {
+		throw new Error('oxfmt failed');
+	};
+	await assert.rejects(
+		regenerateFaithfully({
+			conversation: scripted(valid('Use `limit(end)` and `sort(property)`.')),
+			previousBody,
+			source,
+			format,
+		}),
+		/oxfmt failed/,
+	);
 });
 
 test('maxRepairs 0 holds back on the first failure without a repair call', async () => {

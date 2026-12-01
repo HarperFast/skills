@@ -275,10 +275,12 @@ async function run(args, report) {
 					mustCover: entry.must_cover,
 					allowDropped: entry.allow_dropped,
 				};
-				// Checked as written: Instead-of line applied, then formatted.
+				// Checked as written. composeRuleFile applies the Instead-of line
+				// again, which also strips one the formatter only now recognizes.
 				const asWritten = (candidate) => {
 					try {
-						return oxfmtString(withInsteadOf(candidate, entry.replaces));
+						const formatted = oxfmtString(withInsteadOf(candidate, entry.replaces));
+						return withInsteadOf(formatted, entry.replaces);
 					} catch (err) {
 						throw new StopRun(`${entry.rule}: formatting the body failed: ${err.message}`, {
 							skill: skill.dir,

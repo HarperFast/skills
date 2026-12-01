@@ -22,14 +22,17 @@ metadata:
       GitHub Packages, deploy the artifact
     - learn/developers/deploying-from-ci.md#Check the deployment record
     - learn/developers/deploying-from-ci.md#Operational notes
+    - >-
+      learn/developers/deploying-from-ci.md#Public repositories: allow
+      `pull_request_target`
     - reference/v5/cli/authentication.md#Workload identity (OIDC)
     - >-
       reference/v5/operations-api/operations.md#Policy specificity for GitHub
       Actions
     - reference/v5/operations-api/operations.md#`list_oidc_trust`
     - reference/v5/operations-api/operations.md#`drop_oidc_trust`
-  sourceCommit: 489477b2259ba148f4e526ea4b5cd24041ceec03
-  inputHash: e56285cb04eaf135
+  sourceCommit: d5093acc40fd0df19805919fca0add4a6487f41b
+  inputHash: 7c9958ac30ffcd2f
 ---
 
 # Deploying a Harper Application from GitHub Actions with OIDC
@@ -325,29 +328,25 @@ harper alter_user username=<project>-ci-deploy active=false
 
 ### 9. Allow `pull_request_target` for PR previews on public repositories
 
-Starting December 2, 2026, GitHub Actions blocks `pull_request_target` events by default in all **public** repositories (GitHub Free, GitHub Team, and GitHub Enterprise Cloud) unless an applicable Actions event policy explicitly allows them. Private and internal repositories are not affected.
+From December 2, 2026, GitHub blocks `pull_request_target` in public repositories on GitHub.com that have no applicable Actions event policy, before any job starts or token is issued. Private and internal repositories, and GitHub Enterprise Server, are not affected.
 
-Harper's PR-preview deploys (`harper preview setup`, default workflow `.github/workflows/preview.yaml`) require `pull_request_target`: the preview OIDC trust policies (`github-actions-<app>-preview` and `github-actions-<app>-preview-cleanup`, bound to `<app>-ci-preview` — separate from the production deploy identities in sections 2 and 8) pin `event_name: "pull_request_target"`, and the security model depends on the workflow running from the base branch. **Do not switch the preview workflow's trigger to `pull_request`.**
+PR previews (`harper preview setup`, workflow `.github/workflows/preview.yaml` or the `workflow=` passed to setup) need that event: the preview trust policies (`github-actions-<app>-preview` and `github-actions-<app>-preview-cleanup`, for the user `<app>-ci-preview`, separate from the deploy identities above) pin `event_name: pull_request_target`, and the trust model relies on the workflow running from the default branch. **Never switch the preview workflow to `pull_request`.** Allow `pull_request_target` for the preview workflow alone.
 
-When setting up preview deploys on a public repository, tell the user to add an **Active** GitHub Actions event policy (`evaluate` mode is only available on GitHub Enterprise) scoped to the preview workflow file (`.github/workflows/preview.yaml`, or the custom `workflow=` path passed to `harper preview setup`). Because event policies are **allowlists** for the targeted workflow, include `pull_request_target` plus every other trigger under `on:` in that workflow file (the starter workflow written by `harper preview setup` triggers only on `pull_request_target`):
+**Let setup create the policy (Harper v5.4.3 and later).** In a public repository, `harper preview setup` reads the repository's Actions policies and, if none allows the event for the workflow, offers to create one: Active, targeting only the workflow file, and allowing exactly the events that file runs on. It does so only for the starter workflow it writes (`write_workflow=true` when the file doesn't exist), because the policy lets every job in the file run on `pull_request_target`. Without a terminal, pass `actions_policy=true`. It never changes an existing policy: one that blocks the event, or one for the workflow that is turned off, is reported with what to change. When it cannot create the policy, for example because the user's `gh` account is not a repository admin, it prints the steps below. A repository set up earlier, with an older starter, gets the steps by running setup again.
 
-- **Repository level** (available on both organization-owned and personal-account public repositories; requires repository administrator permissions):
-  1. Open the repository's **Settings** tab.
-  2. In the left sidebar, under **Actions**, click **Policies** (separate from **Actions → General**).
-  3. Create a new policy, set enforcement to **Active**, target the preview workflow path (e.g. `.github/workflows/preview.yaml`), and under **Restrict events** allow `pull_request_target` and any other `on:` triggers in that workflow.
-- **Organization level** (requires organization owner permissions; covers multiple repositories from one policy):
-  1. Open the organization's **Settings** tab.
-  2. In the left sidebar, under **Actions**, click **Policies**.
-  3. Create an **Active** policy targeting the desired repositories and the preview workflow path, and under **Restrict events** allow `pull_request_target` and any other `on:` triggers in that workflow.
-- **REST API** — inspect the preview workflow's `on:` block first and include every trigger it declares in `allowed_events` (add any extra triggers alongside `"pull_request_target"` below):
+**For a workflow the user wrote**, first check that no job runs a PR's code with the repository's token or secrets, then create the policy by hand:
+
+- **Repository** (a repository admin, on any public repository, personal-account ones included): in **Settings > Actions > Policies**, create a policy, set **Enforcement status** to **Active** (a disabled policy does not lift GitHub's default block), add `.github/workflows/preview.yaml` under **Target workflows**, turn on **Restrict events**, and add `pull_request_target` to **Allowed events**.
+- **Organization** (an organization owner): one policy in the organization's **Settings > Actions > Policies** that targets the selected repositories and `.github/workflows/preview.yaml`.
+
+**Restrict events** is an allowlist for the targeted workflow: add every other event the file runs on. Policies layer across repository, organization and enterprise levels, so an organization or enterprise policy can still block the event; **Settings > Actions > Policy insights** shows the runs a policy blocked, or would block while it is in `evaluate` mode. The same repository policy through the REST API, which needs **Administration: write** on the repository:
 
 ```bash
-gh api --method POST \
-  -H "X-GitHub-Api-Version: 2026-03-10" \
-  repos/<owner>/<repo>/actions/policies \
+gh api --method POST 'repos/<owner>/<repo>/actions/policies' \
+  -H 'X-GitHub-Api-Version: 2026-03-10' \
   --input - <<'EOF'
 {
-  "name": "Allow pull_request_target for Harper preview workflow",
+  "name": "Allow Harper previews",
   "enforcement": "active",
   "conditions": {
     "workflow_path": {
@@ -367,9 +366,7 @@ gh api --method POST \
 EOF
 ```
 
-For an organization-level policy, `POST /orgs/<org>/actions/policies` with the same `rules` and `workflow_path` plus a repository target in `conditions` (for example `"repository_name": { "include": ["<repo>"], "exclude": [] }`, or `repository_id` / `repository_property`).
-
-Keep the policy scoped to the preview workflow file rather than repository-wide, and never check out or execute untrusted PR code in a `pull_request_target` job that holds `id-token: write`. See GitHub's docs on [controlling workflow execution](https://docs.github.com/actions/how-tos/administer/control-workflow-execution) and [Actions policies REST API](https://docs.github.com/en/rest/actions/policies).
+For an organization policy, `POST /orgs/<org>/actions/policies` takes the same `rules` and `workflow_path` plus a repository condition: `repository_name` (for example `{ "include": ["<repo>"], "exclude": [] }`), `repository_id`, or `repository_property`. See GitHub's [Control workflow execution](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution) and [REST API endpoints for GitHub Actions policies](https://docs.github.com/en/rest/actions/policies).
 
 ## Examples
 
@@ -421,7 +418,7 @@ harper alter_user username=<project>-ci-deploy active=false
   | **Pin the workflow**   | `workflow_ref`, `workflow_path`, `job_workflow_ref`, `job_workflow_path` | Any workflow in that repository                 |
   | **Gate the ref**       | `workflow_ref`, `ref`, `environment`                                     | Any branch that can be pushed to the repository |
 
-- `ref_type: tag` is not accepted as a ref gate, `sub` is not accepted as a pin, and `job_workflow_ref` pins the workflow without gating the ref. `pull_request_target` runs are denied unless the policy constrains `event_name` (and on public GitHub repositories from December 2, 2026, an Actions event policy must also allow `pull_request_target` for the preview workflow — see step 9).
+- `ref_type: tag` is not accepted as a ref gate, `sub` is not accepted as a pin, and `job_workflow_ref` pins the workflow without gating the ref. `pull_request_target` runs are denied unless the policy constrains `event_name` (and in a public repository, from December 2, 2026, an Actions event policy must also allow `pull_request_target` for the preview workflow: see step 9).
 - Two `exchangeable` policies that can match the same runs but give them a different user or operations cause the exchange to refuse those runs. Both will carry `invalid_reason`. Drop or disable one, or give them non-overlapping claims.
 - `add_oidc_trust` replaces a policy with the same `id`. Setup checks for conflicts immediately before writing, but a policy created by another `super_user` in that instant could still be overwritten.
 - See [deploying-to-harper-fabric.md](deploying-to-harper-fabric.md) for cluster-level deployment configuration on Harper Fabric.

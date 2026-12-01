@@ -744,7 +744,9 @@ rules:
     order: 2
     mode: generate
     # The guide's isolated-worker and per-PR preview sections are left out:
-    # ~18KB on their own, and a different task from deploying a release.
+    # ~18KB on their own, and a different task from deploying a release. The
+    # one exception is the public-repository Actions event policy, which an
+    # agent has to raise before December 2, 2026 stops previews.
     sources:
       # The one-command setup (v5.4.0) for a workflow that deploys when changes
       # merge to a branch, which create-harper projects scaffold. The guide's
@@ -769,6 +771,11 @@ rules:
         role: supplemental
       - path: learn/developers/deploying-from-ci.md
         section: 'Operational notes'
+        role: supplemental
+      # What a public repository needs for the preview workflow's
+      # `pull_request_target` runs, and when setup creates it for its starter.
+      - path: learn/developers/deploying-from-ci.md
+        section: 'Public repositories: allow `pull_request_target`'
         role: supplemental
       # Where the exchange sits in credential precedence, and how to diagnose
       # a refused one.
@@ -846,6 +853,12 @@ rules:
       - 'alter_user'
       # The user setup creates, which an incident revocation deactivates.
       - '<project>-ci-deploy'
+      # The public-repository event policy: the event previews need, the
+      # setup flag that creates the policy without a terminal, and the rule
+      # type a hand-made policy needs.
+      - 'pull_request_target'
+      - 'actions_policy=true'
+      - 'restrict_action_events'
     cross_links:
       - deploying-to-harper-fabric
 

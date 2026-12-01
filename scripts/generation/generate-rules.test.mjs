@@ -37,7 +37,7 @@ const entry = (rule) => ({
 });
 
 // A committed repository whose two rules are stale against the docs page.
-function scaffold() {
+function scaffold({ source = SOURCE, facts = FULL } = {}) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'generate-rules-'));
 	const write = (rel, content) => {
 		fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
@@ -56,11 +56,11 @@ function scaffold() {
 			const frontmatter = buildFrontmatter(rule, { sourceCommit: 'old', inputHash: 'stale' });
 			write(
 				path.join(skill.dir, skill.rulesDir, `${rule.rule}.md`),
-				composeRuleFile(frontmatter, body(rule.rule, FULL)),
+				composeRuleFile(frontmatter, body(rule.rule, facts)),
 			);
 		}
 	}
-	write('docs/build/page.md', `# Page\n\n${SOURCE}\n`);
+	write('docs/build/page.md', `# Page\n\n${source}\n`);
 	write('package.json', JSON.stringify({ private: true, scripts: { format: 'oxfmt' } }));
 	fs.copyFileSync(path.join(REPO, '.oxfmtrc.json'), path.join(root, '.oxfmtrc.json'));
 	fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(root, 'node_modules'));
@@ -168,6 +168,32 @@ test('a rule that stays lossy is held back untouched while a repaired one is wri
 		);
 		assert.equal(fs.readFileSync(rulePath(root, 'kept'), 'utf-8'), keptBefore);
 		assert.match(fs.readFileSync(rulePath(root, 'fixed'), 'utf-8'), /sourceCommit: new/);
+
+		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
+		assert.equal(validation.status, 0, validation.output);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('a fact that formatting splits is repaired before the rule is written', async () => {
+	// oxfmt reads a bare `key: { … }` fence as a labeled block and spreads it
+	// over three lines, so a body that kept the fact only there loses it once
+	// formatted: the file validate-generated reads.
+	const fragment = "ssr: { external: ['harper'] }";
+	const facts = `${FULL} Keep \`${fragment}\`.`;
+	const root = scaffold({ source: `${SOURCE} Keep \`${fragment}\`.`, facts });
+	try {
+		const { status, output, report, calls } = await generate(root, {
+			kept: [body('Kept', facts)],
+			fixed: [`${body('Fixed', FULL)}\n\n\`\`\`js\n${fragment}\n\`\`\`\n`, body('Fixed', facts)],
+		});
+		assert.equal(status, 0, output);
+		assert.deepEqual(calls, { kept: 1, fixed: 2 });
+		assert.deepEqual(
+			report.repaired.map((repaired) => [repaired.rule, repaired.restored]),
+			[['fixed', [fragment]]],
+		);
 
 		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
 		assert.equal(validation.status, 0, validation.output);

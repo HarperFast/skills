@@ -97,6 +97,24 @@ function parseArgs(argv) {
 	return args;
 }
 
+// The body as `npm run format` leaves it: oxfmt rewrites fenced code, and can
+// split a fact the model kept whole (a bare `key: { … }` fence becomes a
+// labeled block), so the retention checks have to see this, not the raw body.
+// Without a working formatter the raw body is what gets written, so it is also
+// what gets checked.
+function formatBody(relPath, body) {
+	try {
+		return execFileSync('npx', ['oxfmt', `--stdin-filepath=${relPath}`], {
+			input: body,
+			encoding: 'utf-8',
+			stdio: ['pipe', 'pipe', 'pipe'],
+		});
+	} catch (err) {
+		console.warn(`Could not format ${relPath} before checking it: ${err.message}`);
+		return body;
+	}
+}
+
 function resolveDocsSha(docsRepoPath) {
 	if (process.env.DOCS_SHA) return process.env.DOCS_SHA;
 	try {
@@ -284,6 +302,8 @@ async function run(args, report) {
 					}),
 					...checks,
 					maxRepairs: repairLimit,
+					format: (body) =>
+						formatBody(path.posix.join(skill.dir, skill.rulesDir, `${entry.rule}.md`), body),
 				});
 				totalUsage.input += outcome.usage.input_tokens;
 				totalUsage.output += outcome.usage.output_tokens;

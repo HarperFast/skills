@@ -149,6 +149,34 @@ test('allow_dropped facts are not enforced', async () => {
 	assert.equal(out.repairs, 0);
 });
 
+test('the checks see the formatted body, and that is the body returned', async () => {
+	// A formatter that breaks `sort(property)` wherever it appears, as oxfmt
+	// does to some fenced snippets.
+	const format = (body) => body.replaceAll('`sort(property)`', '`sort(\n\tproperty)`');
+	const kept = valid('Use `limit(end)` and `sort(property)`.');
+	const conversation = scripted(kept, kept);
+	const out = await regenerateFaithfully({
+		conversation,
+		previousBody,
+		source,
+		format,
+		maxRepairs: 1,
+	});
+	assert.equal(out.ok, false);
+	assert.deepEqual(out.dropped, ['sort(property)']);
+	assert.deepEqual(conversation.repairs[0].dropped, ['sort(property)']);
+
+	const tidy = (body) => body.replace('Use ', 'Use only ');
+	const accepted = await regenerateFaithfully({
+		conversation: scripted(kept),
+		previousBody,
+		source,
+		format: tidy,
+	});
+	assert.equal(accepted.ok, true);
+	assert.equal(accepted.body, tidy(kept));
+});
+
 test('maxRepairs 0 holds back on the first failure without a repair call', async () => {
 	const conversation = scripted(valid('Use `limit(end)`.'));
 	const out = await regenerateFaithfully({ conversation, previousBody, source, maxRepairs: 0 });

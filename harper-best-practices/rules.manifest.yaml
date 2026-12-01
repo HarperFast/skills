@@ -522,7 +522,7 @@ rules:
         section: '`update(target: RequestTarget | Id, updates?: object): Promise<Resource>`'
         role: supplemental
       - path: reference/v5/resources/resource-api.md
-        section: '`addTo(property: string, value: number)`'
+        section: '`addTo(property: string, value: number | bigint)`'
         role: supplemental
       - path: reference/v5/components/javascript-environment.md
         section: 'Module Formats'

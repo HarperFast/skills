@@ -858,6 +858,7 @@ rules:
       - 'actions_policy=true'
       - 'restrict_action_events'
       - 'copy on the default branch'
+      - 'Active first'
     cross_links:
       - deploying-to-harper-fabric
 

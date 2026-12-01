@@ -26,10 +26,8 @@
 
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { execFileSync } from 'node:child_process';
 import matter from 'gray-matter';
 
 import {
@@ -52,6 +50,7 @@ import {
 } from './lib/render.mjs';
 import { bodyAtHead, droppedFacts, missingAnchors } from './lib/retention.mjs';
 import { hasLeakedMdx, MIN_GENERATED_BODY_CHARS } from './lib/body-checks.mjs';
+import { oxfmtString } from './lib/format.mjs';
 
 function parseArgs(argv) {
 	const args = { docsPath: process.env.DOCS_PATH || null };
@@ -350,23 +349,6 @@ async function checkFactRetention(manifest, skill, scope, docsBuildDir, errors) 
 // ===========================================================================
 // AGENTS.md round-trip equality
 // ===========================================================================
-
-function oxfmtString(content) {
-	const tmp = path.join(os.tmpdir(), `validate-roundtrip-${process.pid}-${Date.now()}.md`);
-	fsSync.writeFileSync(tmp, content);
-	try {
-		execFileSync('npx', ['oxfmt', '--config', path.join(process.cwd(), '.oxfmtrc.json'), tmp], {
-			stdio: 'ignore',
-		});
-		return fsSync.readFileSync(tmp, 'utf-8');
-	} finally {
-		try {
-			fsSync.unlinkSync(tmp);
-		} catch {
-			/* ignore */
-		}
-	}
-}
 
 async function checkAgentsRoundTrip(manifest, skill, scope, errors) {
 	const rulesDir = path.join(process.cwd(), skill.dir, skill.rulesDir);

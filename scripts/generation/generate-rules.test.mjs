@@ -177,13 +177,17 @@ test('a rule that stays lossy is held back untouched while a repaired one is wri
 });
 
 test('a fact that formatting splits is repaired before the rule is written', async () => {
-	// oxfmt reads a bare `key: { … }` fence as a labeled block and spreads it
-	// over three lines, so a body that kept the fact only there loses it once
-	// formatted: the file validate-generated reads.
+	// oxfmt spreads this bare fence over three lines.
 	const fragment = "ssr: { external: ['harper'] }";
 	const facts = `${FULL} Keep \`${fragment}\`.`;
 	const root = scaffold({ source: `${SOURCE} Keep \`${fragment}\`.`, facts });
 	try {
+		// The written body also carries the Instead-of line, so check that too.
+		const manifestPath = path.join(root, 'harper-best-practices/rules.manifest.yaml');
+		const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf-8'));
+		manifest.rules.find((rule) => rule.rule === 'fixed').replaces = ['hand-rolled clients'];
+		fs.writeFileSync(manifestPath, yaml.dump(manifest));
+
 		const { status, output, report, calls } = await generate(root, {
 			kept: [body('Kept', facts)],
 			fixed: [`${body('Fixed', FULL)}\n\n\`\`\`js\n${fragment}\n\`\`\`\n`, body('Fixed', facts)],
@@ -193,6 +197,11 @@ test('a fact that formatting splits is repaired before the rule is written', asy
 		assert.deepEqual(
 			report.repaired.map((repaired) => [repaired.rule, repaired.restored]),
 			[['fixed', [fragment]]],
+		);
+
+		assert.match(
+			fs.readFileSync(rulePath(root, 'fixed'), 'utf-8'),
+			/\*\*Instead of:\*\* hand-rolled clients/,
 		);
 
 		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });

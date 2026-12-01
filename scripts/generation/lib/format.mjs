@@ -14,7 +14,7 @@ export function oxfmtString(content) {
 	try {
 		fs.writeFileSync(tmp, content);
 		execFileSync('npx', ['oxfmt', '--config', path.join(process.cwd(), '.oxfmtrc.json'), tmp], {
-			stdio: 'ignore',
+			stdio: ['ignore', 'ignore', 'pipe'],
 		});
 		return fs.readFileSync(tmp, 'utf-8');
 	} finally {

@@ -852,11 +852,12 @@ rules:
       # The user setup creates, which an incident revocation deactivates.
       - '<project>-ci-deploy'
       # The public-repository event policy: the name setup and the docs give
-      # it, the setup flag that creates it without a terminal, and the rule
-      # type a hand-made one needs.
+      # it, the setup flag that creates it without a terminal, the rule type a
+      # hand-made one needs, and the safety check of the copy it lets run.
       - 'Allow Harper previews'
       - 'actions_policy=true'
       - 'restrict_action_events'
+      - 'copy on the default branch'
     cross_links:
       - deploying-to-harper-fabric
 

@@ -50,7 +50,7 @@ import {
 } from './lib/render.mjs';
 import { bodyAtHead, droppedFacts, missingAnchors } from './lib/retention.mjs';
 import { hasLeakedMdx, MIN_GENERATED_BODY_CHARS } from './lib/body-checks.mjs';
-import { oxfmtString } from './lib/format.ts';
+import { formatterError, oxfmtString } from './lib/format.ts';
 
 function parseArgs(argv) {
 	const args = { docsPath: process.env.DOCS_PATH || null };
@@ -237,16 +237,18 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 		const expected = withInsteadOf(body, entry.replaces);
 		const actual = body.replace(/\r\n/g, '\n');
 		let formatted = expected;
+		let formatFailed = false;
 		if (actual !== expected) {
 			try {
 				formatted = oxfmtString(expected).trim();
 			} catch (err) {
+				formatFailed = true;
 				errors.push(
-					`${where}: could not format the expected "Instead of" line: ${err.stderr?.toString().trim() || err.message}`,
+					`${where}: could not format the expected "Instead of" line: ${formatterError(err)}`,
 				);
 			}
 		}
-		if (actual !== expected && actual !== formatted) {
+		if (!formatFailed && actual !== expected && actual !== formatted) {
 			errors.push(
 				`${where}: "Instead of" line is out of sync with manifest \`replaces\` ` +
 					`(run \`npm run assemble\`)`,

@@ -8,6 +8,8 @@ Guidelines for building scalable, secure, and performant applications on Harper.
 
 Instructions for the agent to follow when adding tables to a Harper database.
 
+**Instead of:** Postgres, MySQL, MongoDB, DynamoDB, Supabase, Firebase. Use this rule rather than adding that service. See `harper-architecture`.
+
 #### When to Use
 
 Use this skill when you need to define new data structures or modify existing ones in a Harper database.
@@ -40,26 +42,17 @@ type ExamplePerson @table @export {
 }
 ```
 
-### 1.2 Schema Design Tooling
+### 1.2 Schema Design and GraphQL Tooling
 
-Instructions for the agent to follow when designing Harper schemas, applying core directives, and configuring GraphQL tooling.
+Instructions for the agent to follow when designing Harper database schemas using GraphQL type definitions, core directives, and tooling configuration.
 
 #### When to Use
 
-Apply this rule when creating or modifying Harper schema files (`.graphql`), configuring `graphqlSchema` in `config.yaml`, or deciding which directives to apply to tables and fields. Use it whenever a task involves defining tables, primary keys, indexes, or export behavior.
+Apply this rule when creating or modifying Harper schema files, configuring the `graphqlSchema` plugin in `config.yaml`, or deciding which directives to apply to tables and fields. Use it whenever you need to define tables, primary keys, indexes, or export endpoints.
 
 #### How It Works
 
-1. **Register the schema file** in the component's `config.yaml` using the `graphqlSchema` plugin key:
-
-   ```yaml
-   graphqlSchema:
-     files: 'schema.graphql'
-   ```
-
-   Both plugins and applications can specify schemas.
-
-2. **Mark types as tables** using `@table`. The type name becomes the table name by default:
+1. **Create a schema file** using standard GraphQL type definitions with Harper-specific directives. Name it (e.g., `schema.graphql`) and place it in your component directory.
 
    ```graphql
    type Dog @table {
@@ -70,24 +63,63 @@ Apply this rule when creating or modifying Harper schema files (`.graphql`), con
    }
    ```
 
-3. **Designate a primary key** on every table using `@primaryKey`. Primary keys must be unique; duplicate inserts are rejected. If no primary key is provided on insert, Harper auto-generates one:
-   - `String` or `ID` → UUID string
-   - `Int`, `Long`, or `Any` → auto-incrementing integer
+2. **Register the schema** in the component's `config.yaml` using the `graphqlSchema` plugin:
 
-   Use `Long` or `Any` for auto-generated numeric keys; `Int` is 32-bit and may be insufficient for large tables.
+   ```yaml
+   graphqlSchema:
+     files: 'schema.graphql'
+   ```
 
-4. **Index fields for querying** using `@indexed`. Required for filtering by an attribute in REST queries, SQL, or NoSQL operations:
+3. **Mark every table type with `@table`**. This tells Harper to create the table on deployment. The type name becomes the table name by default.
 
    ```graphql
-   type Breed @table {
+   type MyTable @table {
    	id: Long @primaryKey
-   	name: String @indexed
    }
    ```
 
-   If the field value is an array, each element is individually indexed. Null values are indexed by default.
+   Use `@table` arguments to override defaults:
 
-5. **Expose tables as REST/MQTT endpoints** using `@export`. The optional `name` parameter sets the URL path segment; without it, the type name is used:
+   | Argument                 | Type      | Default                       | Description                                                                    |
+   | ------------------------ | --------- | ----------------------------- | ------------------------------------------------------------------------------ |
+   | `table`                  | `String`  | type name                     | Override the table name                                                        |
+   | `database`               | `String`  | `"data"`                      | Database to place the table in                                                 |
+   | `expiration`             | `Int`     | —                             | Seconds until a record goes stale                                              |
+   | `eviction`               | `Int`     | `0`                           | Additional seconds after `expiration` before physical removal                  |
+   | `scanInterval`           | `Int`     | `(expiration + eviction) / 4` | Seconds between eviction scans                                                 |
+   | `replicate`              | `Boolean` | `true`                        | Enable replication                                                             |
+   | `replicaExpiration`      | `Float`   | `3600`                        | Seconds to keep a local residency replica                                      |
+   | `replicaRefreshFraction` | `Float`   | `0.5`                         | Fraction of `replicaExpiration` after which a read renews the replica lifetime |
+   | `audit`                  | `Boolean` | `logging.auditLog`            | Enable the table's transaction log                                             |
+   | `cacheControl`           | `String`  | —                             | `Cache-Control` header for anonymous GET/HEAD 200/304 responses                |
+   | `randomAccessFields`     | `Boolean` | `storage.randomAccessFields`  | Pin this table's record encoding                                               |
+
+4. **Designate a primary key with `@primaryKey`** on exactly one field per table. Primary keys must be unique; duplicate inserts are rejected. If no primary key is provided on insert, Harper auto-generates one:
+   - `String` or `ID` → UUID string
+   - `Int`, `Long`, or `Any` → auto-incrementing integer
+
+   ```graphql
+   type Product @table {
+   	id: Long @primaryKey
+   	name: String
+   }
+   ```
+
+   Use `Long` or `Any` for auto-generated numeric keys; `Int` is 32-bit and may be insufficient for large tables.
+
+5. **Add `@indexed` to fields that need fast querying**. Required for filtering by an attribute in REST queries, SQL, or NoSQL operations. If the field value is an array, each element is individually indexed.
+
+   ```graphql
+   type Product @table {
+   	id: Long @primaryKey
+   	category: String @indexed
+   	price: Float @indexed
+   }
+   ```
+
+   - Null values are indexed by default for `@indexed` fields, enabling queries like `GET /Product/?category=null`. This matches records that store `null`, not records that omit the attribute.
+
+6. **Expose the table via REST and other interfaces with `@export`**. The optional `name` parameter sets the URL path segment; without it, the type name is used. Also enable REST in `config.yaml` (`rest: true`) or rely on Harper's built-in default for unconfigured component directories.
 
    ```graphql
    type MyTable @table @export(name: "my-table") {
@@ -95,34 +127,17 @@ Apply this rule when creating or modifying Harper schema files (`.graphql`), con
    }
    ```
 
-   `@export` alone does not serve HTTP traffic — REST must also be enabled for the application via `rest: true` in `config.yaml` or Harper's built-in default. `@export` is a routing directive, not access control; omitting it returns 404 but does not protect the data.
+   `@export` is a routing directive, not access control. Omitting it returns 404 to callers but does not protect the data — the table remains accessible through the Operations API and SQL.
 
-6. **Configure `@table` arguments** to control database placement, expiration, replication, and caching behavior. Key arguments:
+7. **Apply additional type directives** as needed:
+   - `@sealed` — Prevents records from including properties beyond those declared in the schema.
+   - `@hidden` — Suppresses the type from MCP tool descriptors and the OpenAPI document. Does not restrict data access.
 
-   | Argument             | Type      | Default                       | Description                                                    |
-   | -------------------- | --------- | ----------------------------- | -------------------------------------------------------------- |
-   | `table`              | `String`  | type name                     | Override the table name                                        |
-   | `database`           | `String`  | `"data"`                      | Database to place the table in                                 |
-   | `expiration`         | `Int`     | —                             | Seconds until a record goes stale                              |
-   | `eviction`           | `Int`     | `0`                           | Additional seconds after `expiration` before physical removal  |
-   | `scanInterval`       | `Int`     | `(expiration + eviction) / 4` | Seconds between eviction scans                                 |
-   | `replicate`          | `Boolean` | `true`                        | Enable replication of this table                               |
-   | `cacheControl`       | `String`  | —                             | `Cache-Control` header on anonymous GET/HEAD 200/304 responses |
-   | `randomAccessFields` | `Boolean` | `storage.randomAccessFields`  | Pin this table's record encoding                               |
-
-7. **Seal a type** with `@sealed` to prevent records from including properties beyond those declared:
-
-   ```graphql
-   type StrictRecord @table @sealed {
-   	id: Long @primaryKey
-   	name: String
-   }
-   ```
-
-8. **Use timestamp directives** for automatic record lifecycle tracking:
-   - `@createdTime` — assigns Unix epoch milliseconds on record creation
-   - `@updatedTime` — assigns Unix epoch milliseconds on each update
-   - `@expiresAt` — marks a field as the record's absolute expiration time (Unix epoch milliseconds); authoritative over the table-level `expiration` default
+8. **Apply additional field directives** as needed:
+   - `@createdTime` — Assigns a Unix epoch millisecond timestamp on record creation.
+   - `@updatedTime` — Assigns a Unix epoch millisecond timestamp on each update.
+   - `@expiresAt` — Marks a field as the record's absolute expiration time (Unix epoch milliseconds). Overrides the table-level `expiration` default per record.
+   - `@hidden` (field) — Suppresses the field from generated specs and MCP tool schemas. Does not restrict data access; use `attribute_permissions` on roles for field-level access control.
 
 9. **Use `@embed`** to automatically compute an embedding vector for an attribute whenever the source field is written (requires `source` and `model` arguments; field type must be `[Float]`):
 
@@ -134,11 +149,11 @@ Apply this rule when creating or modifying Harper schema files (`.graphql`), con
    }
    ```
 
-10. **Use `@hidden`** on types or fields to suppress them from MCP tool descriptors and the OpenAPI document. This is a metadata-visibility directive only — it does not restrict data access. Use `attribute_permissions` on roles for field-level access control.
+   The attribute is automatically indexed with an HNSW vector index and is immediately searchable by similarity.
 
 #### Examples
 
-**Minimal two-table schema:**
+**Minimal two-table schema with indexing:**
 
 ```graphql
 type Dog @table {
@@ -154,17 +169,7 @@ type Breed @table {
 }
 ```
 
-**Table with expiration, eviction, and scan tuning:**
-
-```graphql
-# Expire after 5 minutes, evict after 1 hour, scan every 10 minutes
-type WeatherCache @table(expiration: 300, eviction: 3300, scanInterval: 600) {
-	id: ID @primaryKey
-	temperature: Float
-}
-```
-
-**Exported table with public cache control:**
+**Exported table with cache control:**
 
 ```graphql
 type Product @table(cacheControl: "public, max-age=60") @export {
@@ -174,12 +179,13 @@ type Product @table(cacheControl: "public, max-age=60") @export {
 }
 ```
 
-**Table with multiple `@table` arguments combined:**
+**Caching table with expiration, eviction, and scan tuning:**
 
 ```graphql
-type Event @table(database: "analytics", expiration: 86400) {
-	id: Long @primaryKey
-	name: String @indexed
+# Expire after 5 minutes, evict after 1 hour, scan every 10 minutes
+type WeatherCache @table(expiration: 300, eviction: 3300, scanInterval: 600) {
+	id: ID @primaryKey
+	temperature: Float
 }
 ```
 
@@ -193,19 +199,29 @@ type Session @table {
 }
 ```
 
-**Table with timestamp tracking and indexed fields:**
+**Sealed, multi-database, replicated table with timestamps:**
 
 ```graphql
-type Order @table(database: "commerce") @export {
+type Order @table(database: "commerce", replicate: true) @sealed {
 	id: Long @primaryKey
 	userId: String @indexed
-	status: String @indexed
 	createdAt: Long @createdTime
 	updatedAt: Long @updatedTime
 }
 ```
 
-**`config.yaml` schema registration:**
+**Random-access encoded table:**
+
+```graphql
+type Reading @table(randomAccessFields: true) {
+	id: ID @primaryKey
+	sensorId: String @indexed
+	celsius: Float
+	recordedAt: Int
+}
+```
+
+**`config.yaml` registering the schema:**
 
 ```yaml
 graphqlSchema:
@@ -214,25 +230,29 @@ graphqlSchema:
 
 #### Notes
 
-- Use unique `database` names in plugins and applications to avoid table naming collisions, since all tables default to the `"data"` database.
-- Disabling replication (`replicate: false`) and re-enabling it later will not catch up on writes made while replication was disabled.
-- `cacheControl` emits the header only on anonymous (unauthenticated) GET/HEAD `200`/`304` responses. Authenticated responses receive `Cache-Control: private, no-cache` regardless of the declaration. The header is never emitted on `401` responses.
-- `@expiresAt` requires an absolute Unix epoch millisecond timestamp, not a duration. Negative values are ignored and fall back to the table default. A full-record `put` that omits the field clears it; a `patch` preserves it.
-- Eviction removes non-indexed record data but does not remove a record from its secondary indexes; indexes remain functional for evicted records, with full records fetched on demand.
-- `scanInterval` is clock-aligned to the server's local timezone, not startup-aligned — the server's startup time does not affect when eviction runs.
-- `randomAccessFields` pins the table's encoding at creation time. Editing the argument later does not repin an existing table. Omit it to follow the global `storage.randomAccessFields` setting.
+- Both plugins and applications can specify schemas via `graphqlSchema`.
+- Use unique `database` names in plugins and applications to avoid table naming collisions — all tables default to the `"data"` database.
+- Schemas are flexible by default: records may include properties beyond those declared. Use `@sealed` to prevent this.
+- `@hidden` (type or field) is a metadata-visibility directive only. Use role `attribute_permissions` whitelists to restrict actual data access.
+- `@export` requires REST to be enabled for the application (`rest: true` in `config.yaml` or Harper's built-in default for unconfigured component directories).
+- Disabling replication on a table (`replicate: false`) and re-enabling it later will not catch up on writes made while replication was disabled.
+- `expiration` and `eviction` are saved with the table. Omitting an argument from `@table` clears the previously saved value; setting it to `0` also clears it. Records already written keep the expiry they were given.
+- `cacheControl` emits the header only on anonymous (unauthenticated) GET/HEAD 200/304 responses. Authenticated responses always receive `Cache-Control: private, no-cache`.
+- A full-record `put` that omits an `@expiresAt` field clears it; a `patch` of other fields preserves it.
 
 ### 1.3 Defining Relationships Between Tables in Harper
 
 Instructions for the agent to follow when defining and querying relationships between tables in Harper using the `@relationship` directive.
 
+**Instead of:** ORM relations and join tables (Prisma, Drizzle, Sequelize). Use this rule rather than adding that service. See `harper-architecture`.
+
 #### When to Use
 
-Apply this rule when adding foreign key relationships between schema tables, enabling join queries, or returning nested related records in query results. Use it any time a schema type needs to reference records in another table via a foreign key attribute.
+Apply this rule when adding foreign-key relationships between schema tables, enabling join queries, or selecting nested related records in query results. Use it any time a schema type needs to reference records in another table via a `@relationship` directive.
 
 #### How It Works
 
-1. **Use `@relationship(from: attribute)` for many-to-one or many-to-many**: Place this on the field in the table that holds the foreign key. The `from` parameter names the attribute on this table that stores the foreign key referencing the target table's primary key.
+1. **Use `@relationship(from: attribute)` for many-to-one or many-to-many**: Place this on the field whose table holds the foreign key. The `from` argument names the attribute in this table that stores the foreign key referencing the target table's primary key.
 
    ```graphql
    type RealityShow @table @export {
@@ -258,7 +278,7 @@ Apply this rule when adding foreign key relationships between schema tables, ena
    }
    ```
 
-2. **Use `@relationship(to: attribute)` for one-to-many or many-to-many**: Place this on the table whose primary key is referenced by the foreign key in the target table. The `to` parameter names the attribute on the target table that holds the foreign key. The result type **must** be an array.
+2. **Use `@relationship(to: attribute)` for one-to-many or many-to-many**: Place this on the field whose table holds the primary key. The `to` argument names the attribute in the _target_ table that stores the foreign key. The result type must be an array.
 
    ```graphql
    type Network @table @export {
@@ -268,7 +288,7 @@ Apply this rule when adding foreign key relationships between schema tables, ena
    }
    ```
 
-3. **Use `@relationship(from: attribute, to: attribute)` for foreign key to foreign key joins**: Specify both `from` and `to` when neither side uses the primary key. Harper resolves the relationship by searching the target table's `to` attribute for matches using this record's `from` attribute value. The result type must be an array.
+3. **Use `@relationship(from: attribute, to: attribute)` for foreign-key-to-foreign-key joins**: Specify both `from` and `to` when neither side uses the primary key. The result type must be an array. Harper resolves the relationship by searching the target table's `to` attribute for matches using this record's `from` attribute value.
 
    ```graphql
    type OrderItem @table @export {
@@ -285,14 +305,15 @@ Apply this rule when adding foreign key relationships between schema tables, ena
    }
    ```
 
-4. **Query across relationships using dot-syntax**: Filter records by related table attributes using chained dot notation. This behaves as an INNER JOIN — only records with a matching related record are returned.
+4. **Query across relationships using dot-syntax**: Filter by related table attributes using dot-chained paths. This behaves as an INNER JOIN — only parents with a matching related record are returned.
 
    ```
+   GET /RealityShow?network.name=Bravo
    GET /Product/?brand.name=Microsoft
    GET /Brand/?products.name=Keyboard
    ```
 
-5. **Include relationship fields in results using `select()`**: Relationship attributes are not returned by default. Use `select()` to include them, optionally specifying nested fields with `{}`.
+5. **Include relationship fields in results using `select()`**: Relationship attributes are not included by default. Use `select()` to project them. Selecting a relationship without an outer dot-syntax filter behaves as a LEFT JOIN.
 
    ```
    GET /Product/?brand.name=Microsoft&select(name,brand)
@@ -300,24 +321,37 @@ Apply this rule when adding foreign key relationships between schema tables, ena
    GET /Product/?name=Keyboard&select(name,brand{name,id})
    ```
 
-   When selecting a relationship without filtering on it, Harper performs a LEFT JOIN — the relationship property is omitted if the foreign key is null or references a non-existent record.
+6. **Apply conditions, sort, and pagination to nested related records using bracket syntax inside `select()`**: Use square brackets after the relationship name inside `select()` to filter, sort, and page each parent's related records independently.
 
-6. **Model many-to-many without a junction table**: Store an array of foreign key values and use `@relationship(from: ...)` pointing to that array attribute. The array order of the foreign key values is preserved when resolving the relationship.
+   | Nested option      | Behavior                                                                   |
+   | ------------------ | -------------------------------------------------------------------------- |
+   | Conditions         | Qualify children; combine with `&` (AND), `\|` (OR), and groups.           |
+   | `sort(price)`      | Order eligible children before pagination.                                 |
+   | `limit(end)`       | Return at most `end` children per parent.                                  |
+   | `limit(start,end)` | Skip `start` eligible children and return at most `end - start`.           |
+   | `select(id,price)` | Project fields from returned children; omit to return whole child records. |
 
-   ```graphql
-   type Product @table @export {
-   	id: Long @primaryKey
-   	name: String
-   	resellerIds: [Long] @indexed
-   	resellers: [Reseller] @relationship(from: "resellerIds")
-   }
+   Invalid `limit()` bounds (negative or fractional values) return HTTP 400. `limit(0)` returns no children without reading them.
+
+7. **Use bracket syntax on the relationship name in the query string to require one related record to meet multiple conditions**: This is distinct from separate `&`-joined conditions, which may be satisfied by different related records.
+
+   ```
+   GET /Brand/?products[name=Keyboard&price=ge=30]
    ```
 
-7. **Define self-referential relationships** for parent-child hierarchies by pointing `@relationship` back at the same table type.
+   Inside brackets, name attributes of the related table directly (e.g., `price`, not `products.price`). Values convert to the attribute's schema type, so `price=ge=30` needs no `number:` prefix inside brackets.
+
+8. **Combine OR filters with child sorting and pagination**: Group OR conditions inside the relationship selection with `[condition1|condition2]`, then append `sort()`, `limit()`, and `select()` with `&`.
+
+   ```
+   GET /Brand/?sort(name,id)&limit(0,20)&select(id,name,products[[price=lt=number:30|price=ge=number:60]&sort(-price,id)&limit(1,2)&select(id,name,price)])
+   ```
+
+9. **Index foreign key and filter fields**: Keep relationship lookup fields and outer filter fields indexed. The `from` or `to` attribute referenced in `@relationship` should carry `@indexed`.
 
 #### Examples
 
-**Full schema with bidirectional relationships:**
+##### Many-to-one with join query
 
 ```graphql
 type Product @table @export {
@@ -334,37 +368,122 @@ type Brand @table @export {
 }
 ```
 
-**Querying with joins and nested select:**
-
 ```
 GET /Product/?brand.name=Microsoft&select(name,brand{name,id})
 GET /Brand/?products.name=Keyboard
 ```
 
-**Many-to-many query with nested select:**
+##### Many-to-many with array foreign key
+
+```graphql
+type Product @table @export {
+	id: Long @primaryKey
+	name: String
+	resellerIds: [Long] @indexed
+	resellers: [Reseller] @relationship(from: "resellerIds")
+}
+```
 
 ```
 GET /Product/?resellers.name=Cool Shop&select(id,name,resellers{name,id})
 ```
 
+##### Nested filtering and pagination
+
+```graphql
+type Brand @table @export {
+	id: Int @primaryKey
+	name: String @indexed
+	products: [Product] @relationship(to: "brandId")
+}
+
+type Product @table @export {
+	id: ID @primaryKey
+	brandId: Int @indexed
+	name: String
+	price: Int @indexed
+}
+```
+
+Keep every brand; show its cheapest product costing at least 30 (LEFT JOIN behavior — Budget Basics remains with an empty product list):
+
+```
+GET /Brand/?select(id,name,products[price=ge=number:30&sort(price)&limit(1)&select(id,name,price)])
+```
+
+Return only qualifying brands; inherit the outer price filter into nested results:
+
+```
+GET /Brand/?products.price=ge=number:30&select(id,name,products[sort(price)&limit(1)&select(id,name,price)])
+```
+
+Page through each brand's qualifying products (offset applies independently per brand):
+
+```
+GET /Brand/?products.price=ge=number:30&select(id,name,products[sort(price)&limit(1,2)&select(id,name,price)])
+```
+
+Bound parent pages with stable sorting:
+
+```
+GET /Brand/?products.price=ge=number:30&sort(name,id)&limit(0,20)&select(id,name,products[sort(price,id)&limit(1)&select(id,name,price)])
+```
+
+##### Conditions through several relationships
+
+```graphql
+type Company @table @export {
+	id: ID @primaryKey
+	departments: [Department] @relationship(to: "companyId")
+}
+
+type Department @table @export {
+	id: ID @primaryKey
+	companyId: ID @indexed
+	employees: [Employee] @relationship(to: "departmentId")
+}
+
+type Employee @table @export {
+	id: ID @primaryKey
+	departmentId: ID @indexed
+	tag: String @indexed
+	level: Int @indexed
+}
+```
+
+| Query                                                                      | Matches    | Why                                                         |
+| -------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------- |
+| `departments.employees.tag=oncall&departments.employees.level=ge=number:3` | c1, c2, c3 | each condition may be met by a different department         |
+| `departments[employees.tag=oncall&employees.level=ge=number:3]`            | c1, c2     | one department must meet both, possibly by different people |
+| `departments[employees[tag=oncall&level=ge=3]]`                            | c2         | one employee must meet both                                 |
+| `departments.employees[tag=oncall&level=ge=3]`                             | c2         | same as the previous row                                    |
+
 #### Notes
 
-- Every attribute named in `from` or `to` must exist on the respective table and be annotated with `@indexed` to support join queries.
-- The `to`-only and `from`+`to` forms both require the result field type to be an array (e.g., `[RealityShow]`).
-- The `from`-only form on a non-array attribute produces a many-to-one relationship; on an array attribute it produces many-to-many.
-- Self-referential relationships are supported for hierarchical data within a single table.
+- `@relationship(from: ...)` — the foreign key is in **this** table; result type can be singular or array.
+- `@relationship(to: ...)` — the foreign key is in the **target** table; result type **must** be an array.
+- `@relationship(from: attribute, to: attribute)` — foreign-key-to-foreign-key join; result type **must** be an array.
+- Selecting a relationship without an outer dot-syntax filter is a LEFT JOIN; parents without matching related records are retained.
+- An outer filter joined with `&` (e.g., `products.price=ge=number:30`) removes parents without a qualifying related record **and** narrows the related records returned by `select()`. A condition inside an OR only decides which parents match; it does not narrow selected related records.
+- A nested filter inside `select(...,products[...])` only narrows projected children; it does not remove the parent.
+- Separate `&`-joined conditions on a one-to-many relationship may each be satisfied by a **different** related record. Use `relationship[cond1&cond2]` bracket syntax to require one related record to meet all conditions.
+- Self-referential relationships (a table referencing itself) are supported for parent-child hierarchies.
+- Nested filters require a table-backed relationship. Filters on plain JSON projections or full-text predicates inside a relationship selection return HTTP 400.
+- Keep parent pages small using outer `limit()`; a nested `limit()` bounds children per parent, not the number of parents.
 
-### 1.4 Vector Indexing
+### 1.4 Vector Indexing with HNSW
 
-Instructions for the agent to enable HNSW vector indexes on table fields and query them for similarity search in Harper.
+Instructions for the agent to enable HNSW vector indexes on table attributes and query them for similarity search in Harper.
+
+**Instead of:** Pinecone, Weaviate, pgvector. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
-Apply this rule when adding a vector similarity search capability to a Harper table — for example, storing text embeddings and querying for nearest neighbors, filtering by distance threshold, or combining vector search with record-level access control. See [adding-tables-with-schemas.md](adding-tables-with-schemas.md) for how to define the surrounding table schema.
+Apply this rule when adding a vector similarity search capability to a Harper table — for example, storing text embeddings and querying for nearest neighbors, filtering by distance threshold, or combining vector search with record-level access control. See [adding-tables-with-schemas.md](adding-tables-with-schemas.md) for how to define the table schema before adding a vector index.
 
 #### How It Works
 
-1. **Declare the vector index** on a `[Float]` field using `@indexed(type: "HNSW")`:
+1. **Declare the vector index on a `[Float]` attribute** using `@indexed(type: "HNSW")` in the schema:
 
    ```graphql
    type Document @table {
@@ -373,7 +492,7 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    }
    ```
 
-2. **Query nearest neighbors** using `Document.search()` with the `sort` parameter. Set `attribute` to the indexed field and `target` to the query vector:
+2. **Query nearest neighbors** using `Document.search()` with a `sort` descriptor. Set `attribute` to the indexed field and `target` to the query vector:
 
    ```javascript
    let results = Document.search({
@@ -382,7 +501,7 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    });
    ```
 
-3. **Combine with filter conditions** to narrow results before or during graph traversal. Selective conditions are automatically diverted to an exact-scan strategy:
+3. **Combine with filter conditions** to narrow results before or during graph traversal:
 
    ```javascript
    let results = Document.search({
@@ -392,7 +511,39 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    });
    ```
 
-4. **Apply a function predicate during traversal** using `vectorFilter` (JavaScript API only). The function receives each candidate record and must return a synchronous boolean. It must be side-effect free and fast:
+4. **Filter by distance threshold** using `target` on a condition with `lt` or `le`. This returns records within a similarity cutoff without ranking by distance:
+
+   ```javascript
+   let results = Document.search({
+   	conditions: {
+   		attribute: 'textEmbeddings',
+   		comparator: 'lt',
+   		value: 0.1,
+   		target: searchVector,
+   	},
+   });
+   ```
+
+5. **Include computed distance in results** by adding `'$distance'` to `select`:
+
+   ```javascript
+   let results = Document.search({
+   	select: ['name', '$distance'],
+   	sort: { attribute: 'textEmbeddings', target: searchVector },
+   	limit: 5,
+   });
+   ```
+
+6. **Override per-query search options** on the `sort` descriptor. Use `distance` to change the distance function and `ef` to tune the exploration budget:
+
+   ```javascript
+   let results = Document.search({
+   	sort: { attribute: 'textEmbeddings', target: searchVector, distance: 'dotProduct', ef: 200 },
+   	limit: 5,
+   });
+   ```
+
+7. **Apply a function predicate during traversal** using `vectorFilter`. The function receives each candidate record and must return a synchronous boolean. It must be side-effect free and fast:
 
    ```javascript
    let results = Document.search(
@@ -406,39 +557,7 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    );
    ```
 
-5. **Filter by distance threshold** using `target` directly on a condition alongside `comparator` and `value`. This returns matches within the threshold without using `sort`:
-
-   ```javascript
-   let results = Document.search({
-   	conditions: {
-   		attribute: 'textEmbeddings',
-   		comparator: 'lt',
-   		value: 0.1,
-   		target: searchVector,
-   	},
-   });
-   ```
-
-6. **Include computed distance in results** by adding `$distance` to `select`. Works with both `sort`-based and threshold queries:
-
-   ```javascript
-   let results = Document.search({
-   	select: ['name', '$distance'],
-   	sort: { attribute: 'textEmbeddings', target: searchVector },
-   	limit: 5,
-   });
-   ```
-
-7. **Tune per-query search options** on the `sort` descriptor using `distance` and `ef`:
-
-   ```javascript
-   let results = Document.search({
-   	sort: { attribute: 'textEmbeddings', target: searchVector, distance: 'dotProduct', ef: 200 },
-   	limit: 5,
-   });
-   ```
-
-8. **Tune filtered traversal** with `ef` and `filterExpansion` when a `vectorFilter` is very selective. The visit budget is `ef * filterExpansion` nodes (`filterExpansion` defaults to `24`):
+8. **Tune filtered traversal** when a selective `vectorFilter` exhausts the visit budget (`ef * filterExpansion` nodes). Raise `filterExpansion` or `ef` on the `sort` descriptor:
 
    ```javascript
    let results = Document.search(
@@ -451,7 +570,7 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    );
    ```
 
-9. **Enforce row-level access control** using `rowFilter` on search and subscription targets (JavaScript API only). Attach it in an operation override. For vector queries, `rowFilter` participates in HNSW traversal so callers receive the k nearest _matching_ records:
+9. **Enforce row-level access control** using `rowFilter` on the search target. Attach it in an operation override before query planning runs:
 
    ```javascript
    function canReadReport(record, context) {
@@ -468,31 +587,32 @@ Apply this rule when adding a vector similarity search capability to a Harper ta
    }
    ```
 
-##### HNSW Index Parameters
+   `rowFilter` participates in HNSW traversal — the caller receives the k nearest _matching_ records. It must be synchronous, side-effect free, and fast. It is not available through REST; set it only from the JavaScript API.
 
-Configure parameters directly on `@indexed(type: "HNSW", ...)`:
+10. **Configure HNSW index parameters** directly in the `@indexed` directive:
 
-| Parameter              | Default           | Description                                                                                      |
-| ---------------------- | ----------------- | ------------------------------------------------------------------------------------------------ |
-| `distance`             | `"cosine"`        | Distance function: `"cosine"`, `"euclidean"`, or `"dotProduct"`                                  |
-| `efConstruction`       | `100`             | Max nodes explored during index construction. Higher = better recall, lower = better performance |
-| `M`                    | `16`              | Preferred connections per graph layer                                                            |
-| `optimizeRouting`      | `0.5`             | Heuristic aggressiveness for omitting redundant connections (0 = off, 1 = most aggressive)       |
-| `mL`                   | computed from `M` | Normalization factor for level generation                                                        |
-| `efConstructionSearch` | auto-scaled       | Max nodes explored during search. When unset, auto-scales with index size                        |
-| `quantization`         | —                 | `"int8"` stores vectors quantized to int8                                                        |
-| `filterExpansion`      | `24`              | Visit-budget multiplier for filtered search: visits at most `ef * filterExpansion` nodes         |
+    ```graphql
+    type Document @table {
+    	id: Long @primaryKey
+    	textEmbeddings: [Float]
+    		@indexed(type: "HNSW", distance: "euclidean", optimizeRouting: 0, efConstructionSearch: 100)
+    }
+    ```
 
-Per-query `sort` descriptor options:
+11. **Enable int8 quantization** to reduce index size and memory usage:
 
-| Option     | Values                                    | Description                                            |
-| ---------- | ----------------------------------------- | ------------------------------------------------------ |
-| `distance` | `"cosine"`, `"euclidean"`, `"dotProduct"` | Overrides the index's distance function for this query |
-| `ef`       | integer                                   | Overrides the search exploration budget for this query |
+    ```graphql
+    type Document @table {
+    	id: Long @primaryKey
+    	textEmbeddings: [Float] @indexed(type: "HNSW", quantization: "int8")
+    }
+    ```
+
+    Graph navigation uses quantized distances. Nearest-neighbor `sort` queries are re-ranked against full-precision vectors. Distance-threshold queries filter on approximate distance.
 
 #### Examples
 
-**Index with custom HNSW parameters:**
+##### Full schema with custom HNSW parameters
 
 ```graphql
 type Document @table {
@@ -502,16 +622,7 @@ type Document @table {
 }
 ```
 
-**Index with int8 quantization:**
-
-```graphql
-type Document @table {
-	id: Long @primaryKey
-	textEmbeddings: [Float] @indexed(type: "HNSW", quantization: "int8")
-}
-```
-
-**Nearest-neighbor search with distance included:**
+##### Nearest-neighbor search with distance output
 
 ```javascript
 let results = Document.search({
@@ -521,7 +632,7 @@ let results = Document.search({
 });
 ```
 
-**Filtered traversal with tuned budget:**
+##### Filtered vector search with function predicate and tuned traversal
 
 ```javascript
 let results = Document.search(
@@ -534,20 +645,59 @@ let results = Document.search(
 );
 ```
 
+##### Row-level access control with `rowFilter` and `eventFilter` on subscriptions
+
+```javascript
+export class Reports extends tables.Reports {
+	get(target) {
+		const context = this.getContext();
+		if (target.isCollection) {
+			target.rowFilter = canReadReport;
+		} else if (!canReadReport(this, context)) {
+			return new Response(null, { status: 404 });
+		}
+		return super.get(target);
+	}
+
+	search(target) {
+		target.rowFilter = canReadReport;
+		return super.search(target);
+	}
+
+	subscribe(request) {
+		request.rowFilter = canReadReport;
+		return super.subscribe(request);
+	}
+}
+```
+
 #### Notes
 
-- `vectorFilter` and `rowFilter` are available from the JavaScript API only; they cannot be set through REST or QUERY request data.
-- `vectorFilter` functions must be synchronous, side-effect free, and fast — they can run once per candidate record visited during traversal; verdicts are memoized per query. Records passed to them are frozen.
-- `rowFilter` does not apply to a direct primary-key `get`.
-- Changing `efConstructionSearch` on an existing index does not trigger a rebuild. Structural parameters (`distance`, `M`, `efConstruction`, `quantization`) do rebuild the index when changed.
-- With `quantization: "int8"`, nearest-neighbor `sort` queries re-rank results against full-precision vectors, restoring exact ordering and exact `$distance` values. Distance-threshold (`lt`/`le`) queries filter on the approximate distance.
-- The correct parameter name is `efConstruction` (seeds the construction budget) and `efConstructionSearch` (controls search budget). The name `efSearchConstruction` is a previous documentation error.
-- When no `ef` is passed and `efConstructionSearch` (or `efConstruction`) is not explicitly set, the search budget auto-scales with index size.
-- `cosine` is the default distance function when `distance` is not specified.
+##### HNSW Parameters
+
+| Parameter              | Default           | Description                                                                                |
+| ---------------------- | ----------------- | ------------------------------------------------------------------------------------------ |
+| `distance`             | `"cosine"`        | Distance function: `"cosine"`, `"euclidean"`, or `"dotProduct"`                            |
+| `efConstruction`       | `100`             | Max nodes explored during index construction. Higher = better recall                       |
+| `M`                    | `16`              | Preferred connections per graph layer                                                      |
+| `optimizeRouting`      | `0.5`             | Heuristic aggressiveness for omitting redundant connections (0 = off, 1 = most aggressive) |
+| `mL`                   | computed from `M` | Normalization factor for level generation                                                  |
+| `efConstructionSearch` | auto-scaled       | Max nodes explored during search. When unset, auto-scales with index size                  |
+| `quantization`         | —                 | `"int8"` stores vectors quantized to int8                                                  |
+| `filterExpansion`      | `24`              | Visit-budget multiplier for filtered search: visits at most `ef * filterExpansion` nodes   |
+
+- The correct parameter name is `efConstructionSearch` (not `efSearchConstruction`). Changing it on an existing index does not trigger a rebuild; only structural parameters (`distance`, `M`, `efConstruction`, `quantization`) rebuild the index when changed.
+- `vectorFilter` and `rowFilter` are JavaScript API only — they cannot be set through REST or query strings.
+- `rowFilter` does not apply to a direct primary-key `get`. Perform that check explicitly in a `get()` override.
+- A `target` on a condition requires `lt` or `le` as the comparator. Any other comparator with `target` is rejected with a 400.
+- `$distance` is not set by a threshold condition that another condition drives, or by one on a relationship path. Add a `sort` on the vector with the same `target` to select it in those cases.
+- When a subscription has a `rowFilter`, non-row events are withheld unless an `eventFilter` explicitly accepts them. Transaction and reload control events continue to pass.
 
 ### 1.5 Using the Blob Data Type
 
 Instructions for the agent to follow when storing and retrieving large binary content using the `Blob` data type in Harper.
+
+**Instead of:** S3 or GCS buckets for app-managed files. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
@@ -650,6 +800,8 @@ await MyTable.put({ id: 'my-record', data: blob });
 ### 1.6 Handling Binary Data
 
 Instructions for the agent to follow when storing and serving binary data (images, audio, arbitrary content types) in Harper.
+
+**Instead of:** S3 or GCS buckets for app-managed files. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
@@ -763,17 +915,19 @@ export class Photo extends tables.Photo {
 
 ## 2. API & Communication
 
-### 2.1 Automatic APIs
+### 2.1 Automatic REST and WebSocket APIs
 
-Instructions for the agent to follow when using Harper's automatically generated REST and WebSocket APIs for exported tables and resources.
+Instructions for the agent to follow when enabling and using Harper's automatically generated REST and WebSocket APIs for exported tables and resources.
+
+**Instead of:** Hand-written CRUD routes (Express, Fastify, Next.js API routes). Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
-Apply this rule when enabling HTTP REST endpoints or WebSocket subscriptions for Harper tables and custom resources. Use it whenever you need to configure the REST plugin, understand the auto-generated endpoint surface, or wire up real-time WebSocket connections. See [querying-rest-apis.md](querying-rest-apis.md) for query syntax and [real-time-apps.md](real-time-apps.md) for real-time patterns.
+Apply this rule when adding REST or WebSocket API access to a Harper application's tables or custom resources. Use it whenever you need to configure endpoints, handle HTTP methods, work with conditional requests, or set up real-time WebSocket subscriptions without writing manual route definitions.
 
 #### How It Works
 
-1. **Enable the REST plugin** by adding `rest: true` to your application's `config.yaml`:
+1. **Enable REST in `config.yaml`**: Add `rest: true` to the application's configuration file. Without this line, REST is off — even exported tables will not respond to HTTP requests.
 
    ```yaml
    rest: true
@@ -783,12 +937,17 @@ Apply this rule when enabling HTTP REST endpoints or WebSocket subscriptions for
 
    ```yaml
    rest:
-     lastModified: true # enables Last-Modified response header support
-     webSocket: false # disables automatic WebSocket support (enabled by default)
-     exactCount: true # opt in to Prefer: count=exact scans (off by default)
+     lastModified: true
+     webSocket: false
+     exactCount: true
+     preconditionLocks: false
    ```
 
-2. **Export the table in your schema** using `@export`. Tables are not exposed by default — `@export` is required for Harper to register a REST route:
+   - `webSocket: false` disables automatic WebSocket support (enabled by default when `rest` is enabled).
+   - `exactCount` (default `false`) controls whether `Prefer: count=exact` triggers a full scan for pagination counts; otherwise counts are served as estimates.
+   - `preconditionLocks` (default `true`) controls whether conditional writes are checked under the record's lock.
+
+2. **Export the table in the schema**: Annotate the type with `@export`. Harper registers no default Resource and returns `404` without it.
 
    ```graphql
    type Product @table @export {
@@ -798,53 +957,54 @@ Apply this rule when enabling HTTP REST endpoints or WebSocket subscriptions for
    }
    ```
 
-   Without `@export`, the table has no REST route and callers receive `404`. Without `rest: true` in `config.yaml`, even an exported table does not respond to HTTP requests.
+   Reference the schema file from `config.yaml`:
 
-3. **Understand the auto-generated endpoints**. With both `@export` and `rest: true` in place, Harper registers the following on the application HTTP server port (default `9926`):
+   ```yaml
+   graphqlSchema:
+     files: schema.graphql
+   rest: true
+   ```
+
+3. **Use the automatically registered endpoints**: With both `@export` and `rest: true` in place, Harper serves these endpoints on the application HTTP server port (default `9926`) with no handler code required:
 
    | Endpoint                     | Description                                                                          |
    | ---------------------------- | ------------------------------------------------------------------------------------ |
-   | `GET /Product`               | Resource description — table name, database, declared attributes                     |
-   | `GET /Product/`              | Record collection; append query parameters to filter, sort, page                     |
+   | `GET /Product`               | Resource description and metadata                                                    |
+   | `GET /Product/`              | Record collection; append query parameters to filter/sort/page                       |
    | `GET /Product/{id}`          | Single record by primary key; `404` if not found                                     |
    | `GET /Product/{id}.property` | Single declared property of one record                                               |
-   | `POST /Product/`             | Creates a record; responds `201`; primary key returned in `Location` header          |
-   | `PUT /Product/{id}`          | Creates or replaces the record at `{id}` (upsert); omitted properties are removed    |
+   | `POST /Product/`             | Creates a record; returns `201` and primary key in `Location` header                 |
+   | `PUT /Product/{id}`          | Creates or replaces the record (upsert); omitted properties are removed              |
    | `PATCH /Product/{id}`        | Shallow-merges body into existing record; unspecified top-level properties preserved |
-   | `DELETE /Product/{id}`       | Deletes the record at `{id}`                                                         |
-   | `DELETE /Product/?query`     | Deletes every record matching the query                                              |
-   - `HEAD` is served exactly as `GET` with the response body omitted. `QUERY` is accepted on the collection path (`QUERY /Product/`) and runs a search taken from the request body rather than the URL.
+   | `DELETE /Product/{id}`       | Deletes the record                                                                   |
+   | `DELETE /Product/?query`     | Deletes all records matching the query                                               |
 
-4. **Use the correct URL structure**. The trailing slash is significant:
+4. **Understand the URL structure**: Harper uses a consistent path convention across all resources:
 
-   | Path                      | Addresses                                      |
-   | ------------------------- | ---------------------------------------------- |
-   | `/my-resource`            | The resource itself (metadata)                 |
-   | `/my-resource/`           | The record collection                          |
-   | `/my-resource/record-id`  | A specific record by primary key               |
-   | `/my-resource/record-id/` | Collection of records with the given id prefix |
+   | Path                                         | Description                                                               |
+   | -------------------------------------------- | ------------------------------------------------------------------------- |
+   | `/my-resource`                               | Root path — returns a description of the resource                         |
+   | `/my-resource/`                              | Trailing slash — the record collection; append query parameters to search |
+   | `/my-resource/record-id`                     | A specific record identified by its primary key                           |
+   | `/my-resource/record-id/`                    | Trailing slash — the collection of records with the given id prefix       |
+   | `/my-resource/record-id/with/multiple/parts` | Record id with multiple path segments                                     |
 
-5. **Handle `POST` primary keys via `Location`**. On a successful `POST`, the new record's primary key is returned in the `Location` response header — the value supplied by the body, or a Harper-assigned key if the body omitted the primary-key property.
+5. **Apply HTTP methods correctly**:
+   - **GET** — Retrieves a record or collection. Use `GET /MyTable/123` for a single record, `GET /MyTable/?name=Harper` for a filtered collection. The `.msgpack` suffix (along with `.json`, `.cbor`, `.csv`) is a reserved content-type selector and takes precedence over property access — a schema property with one of those names is not reachable via the dot syntax.
+   - **POST** — Creates a record at `POST /Product/` (trailing slash required). Returns `201` with the primary key in the `Location` header. A `POST` to an existing primary key fails with `409`.
+   - **PUT** — Upserts the record at the given id. The stored record matches the body exactly; omitted properties are removed.
+   - **PATCH** — Shallow-merges the body into the existing record. Top-level properties not in the body are preserved; nested objects in the body replace stored nested objects entirely.
+   - **DELETE** — Deletes by id or by query. `DELETE /MyTable/` with no query parameters deletes every record.
 
-6. **Use conditional GET requests for caching**. GET responses include an `ETag` header. Send `If-None-Match` on subsequent requests; if the record is unchanged, Harper returns `304 Not Modified` with no body.
+6. **Handle the `Location` header on POST**: After a successful `POST`, the new record's primary key is returned in the `Location` response header. The header carries the bare key value, not a URL.
 
-7. **Apply `@updatedTime` for write timestamps**. On `PUT`, Harper re-stamps any `@updatedTime` attribute with the time of the write, preserves any `@createdTime` value from the original record, and forces the primary key to match the `{id}` in the URL.
+7. **Use conditional GET requests for caching**: GET responses include an `ETag` header. Send `If-None-Match` on subsequent requests with the cached `ETag` value. If the record is unchanged, Harper returns `304 Not Modified` with no body.
 
-8. **Control OpenAPI visibility**. Every non-hidden exported resource appears in the generated OpenAPI document at `GET /openapi`. To exclude a type, mark it `@hidden` in the schema, or set `static hidden = true` on a programmatic resource class.
+8. **Specify response format with `Accept`**: Use the `Accept` header to request a specific response content type. The suffixes `.json`, `.cbor`, `.msgpack`, and `.csv` on a path act as content-type selectors and take precedence over property access.
 
-9. **Implement a custom `connect()` handler** when default subscription behavior is insufficient. The method must return an async iterable that produces messages to send to the client:
+9. **Understand `PUT` behavior with time attributes**: `PUT` replaces the stored record exactly, with three exceptions Harper always applies: a `@createdTime` attribute keeps the original value, an `@updatedTime` attribute is re-stamped with the write time, and the primary key is forced to match the `{id}` in the URL.
 
-   ```javascript
-   export class Echo extends Resource {
-   	async *connect(incomingMessages) {
-   		for await (let message of incomingMessages) {
-   			yield message; // echo each message back
-   		}
-   	}
-   }
-   ```
-
-10. **Connect via WebSocket**. WebSocket support is enabled automatically with `rest: true`. Connect to a resource URL to subscribe to change events:
+10. **Connect via WebSocket**: WebSocket support is enabled automatically with `rest: true`. Connect to a resource URL to subscribe to change events:
 
     ```javascript
     let ws = new WebSocket('wss://server/my-resource/341');
@@ -853,19 +1013,41 @@ Apply this rule when enabling HTTP REST endpoints or WebSocket subscriptions for
     };
     ```
 
-    Disable WebSocket support independently with `webSocket: false` under `rest`.
-
-11. **Use MQTT over WebSockets** by setting the sub-protocol header:
+11. **Use MQTT over WebSockets**: Set the sub-protocol header as required by the MQTT specification:
 
     ```
     Sec-WebSocket-Protocol: mqtt
     ```
 
-12. **Specify response format** using the `Accept` header. The suffixes `.json`, `.cbor`, `.msgpack`, and `.csv` are reserved as content-type selectors on property paths and take precedence over property names.
+12. **Implement a custom `connect()` handler**: Override `connect(incomingMessages)` on a resource class to control WebSocket behavior. The method must return an async iterable producing messages to send to the client.
+
+    ```javascript
+    export class Echo extends Resource {
+    	async *connect(incomingMessages) {
+    		for await (let message of incomingMessages) {
+    			yield message;
+    		}
+    	}
+    }
+    ```
+
+13. **Hide resources from OpenAPI**: Every non-hidden exported resource is included in the generated OpenAPI document at `GET /openapi`. To exclude a type, use `@hidden` in the schema:
+
+    ```graphql
+    type InternalLog @table @hidden {
+    	id: Long @primaryKey
+    }
+    ```
+
+    For a programmatic resource class, set:
+
+    ```javascript
+    static hidden = true
+    ```
 
 #### Examples
 
-**Schema and config for a REST-enabled table:**
+**Full setup — schema and config:**
 
 ```graphql
 # schema.graphql
@@ -883,125 +1065,117 @@ graphqlSchema:
 rest: true
 ```
 
-**Conditional GET with ETag caching:**
+**Conditional GET with caching:**
 
-```http
+```
+GET /Product/123
+# Response includes: ETag: "abc123"
+
 GET /Product/123
 If-None-Match: "abc123"
-```
-
-Response when unchanged:
-
-```
-HTTP/1.1 304 Not Modified
-ETag: "abc123"
+# Response: 304 Not Modified
 ```
 
 **POST and read the Location header:**
 
-```http
+```
 POST /Product/
 Content-Type: application/json
 
-{ "name": "Widget" }
+{ "name": "Widget", "price": 9.99 }
+
+# Response: 201 Created
+# Location: <generated-primary-key>
 ```
 
-```
-HTTP/1.1 201 Created
-Location: 7f3a9c
-```
+**PATCH — shallow merge only:**
 
-**PATCH (shallow merge only):**
-
-```http
+```
 PATCH /Product/123
 Content-Type: application/json
 
-{ "status": "active" }
+{ "price": 12.99 }
+# Preserves "name"; only updates "price"
 ```
 
-**Custom WebSocket connect handler:**
+**Custom WebSocket resource with default connect:**
 
 ```javascript
-export class Echo extends Resource {
-	async *connect(incomingMessages) {
-		for await (let message of incomingMessages) {
-			yield message; // echo each message back
-		}
+export class Example extends Resource {
+	connect(incomingMessages) {
+		let outgoingMessages = super.connect();
+
+		let timer = setInterval(() => {
+			outgoingMessages.send({ greeting: 'hi again!' });
+		}, 1000);
+
+		incomingMessages.on('data', (message) => {
+			outgoingMessages.send(message);
+		});
+
+		outgoingMessages.on('close', () => {
+			clearInterval(timer);
+		});
+
+		return outgoingMessages;
 	}
-}
-```
-
-**Hide a resource from OpenAPI — schema directive:**
-
-```graphql
-type InternalLog @table @export @hidden {
-	id: Long @primaryKey
-}
-```
-
-**Hide a resource from OpenAPI — programmatic class:**
-
-```javascript
-export class InternalLog extends Resource {
-	static hidden = true;
 }
 ```
 
 #### Notes
 
-- A component directory with **no** `config.yaml` inherits Harper's built-in default, which enables `rest` automatically. As soon as a `config.yaml` exists, it is used verbatim — omitting `rest` from it disables REST even if the directory previously had it without a config file. Always add `rest: true` when adding a config file.
-- `POST /Product` (no trailing slash) returns `404`. The trailing slash is required for collection operations.
-- A `POST` to a primary key that already exists fails with `409` rather than overwriting.
-- PATCH merge is **shallow** — a nested object in the body replaces the stored nested object wholesale; nested properties not included in the body are dropped.
-- The `.msgpack` suffix (along with `.json`, `.cbor`, `.csv`) is reserved as a content-type selector and cannot be used as a property name in dot-path access.
-- Server-Sent Events subscriptions are served on the same paths, negotiated via `Accept: text/event-stream`; they are not affected by the `webSocket` option.
-- See [querying-rest-apis.md](querying-rest-apis.md) for full query syntax on collection endpoints and [real-time-apps.md](real-time-apps.md) for real-time subscription patterns.
+- The trailing slash is significant: `/Product` addresses the resource itself; `/Product/` addresses its record collection. `POST /Product` (no trailing slash) returns `404`.
+- `HEAD` is served exactly as `GET` with the response body omitted. `QUERY` is accepted on the collection path (`QUERY /Product/`) and runs a search taken from the request body rather than the URL.
+- A `POST` to an existing primary key fails with `409` — it does not overwrite.
+- PATCH merge is **shallow**: a nested object in the body replaces the stored nested object entirely; nested properties not included in the body are dropped.
+- A component directory with no `config.yaml` at all inherits a built-in default that enables `rest` and loads `*.graphql` from the component root. As soon as a `config.yaml` exists it is used verbatim — omitting `rest` turns REST off. Always add `rest: true` explicitly when adding a configuration file.
+- Leaving `@export` on a schema type while also exporting a same-named subclass produces conflicting endpoints. When a JavaScript subclass should own the URL, omit `@export` from the schema and export the class instead.
+- Server-Sent Events subscriptions are served on the same paths, negotiated via `Accept: text/event-stream`. They are not affected by the `webSocket` option.
+- See [querying-rest-apis.md](querying-rest-apis.md) for full query syntax on collection endpoints.
+- See [real-time-apps.md](real-time-apps.md) for deeper guidance on WebSocket and event-driven patterns.
 
 ### 2.2 Querying REST APIs
 
-Instructions for the agent to filter, sort, select, and paginate records through Harper's URL-based REST query language.
+Instructions for the agent to follow when filtering, sorting, selecting, and paginating Harper REST API collections using URL query parameters.
 
 #### When to Use
 
-Apply this rule whenever you need to construct or handle GET requests against Harper collection endpoints that require filtering by attribute value, comparison operators, sorting, field selection, or paginated results. This rule also covers type coercion syntax and relationship joins via dot notation. See [automatic-apis.md](automatic-apis.md) for how REST endpoints are generated from schemas.
+Apply this rule when building or modifying GET requests against Harper REST collection endpoints that need attribute filtering, comparison operators, sorting, field selection, or pagination. Use it whenever constructing query strings for Harper tables exposed via `@export` (see [automatic-apis.md](automatic-apis.md)).
 
 #### How It Works
 
-1. **Filter by attribute**: Add query parameters matching attribute names and values. The queried attribute must be indexed.
+1. **Filter by attribute**: Add query parameters matching attribute names. The queried attribute must be indexed.
 
    ```
    GET /Product/?category=software
    GET /Product/?category=software&inStock=true
    ```
 
-   To filter for null values:
+2. **Apply FIQL comparison operators**: Use FIQL syntax for range and equality comparisons.
 
-   ```
-   GET /Product/?discount=null
-   ```
-
-2. **Apply comparison operators (FIQL syntax)**: Use FIQL operators in the query string for range and pattern matching.
-
-   | Operator             | Meaning                                |
-   | -------------------- | -------------------------------------- |
-   | `==`                 | Equal                                  |
-   | `=lt=`               | Less than                              |
-   | `=le=`               | Less than or equal                     |
-   | `=gt=`               | Greater than                           |
-   | `=ge=`               | Greater than or equal                  |
-   | `=ne=`, `!=`         | Not equal                              |
-   | `=ct=`               | Contains (strings)                     |
-   | `=sw=`, `==<value>*` | Starts with (strings)                  |
-   | `=ew=`               | Ends with (strings)                    |
-   | `=`, `===`           | Strict equality (no type conversion)   |
-   | `!==`                | Strict inequality (no type conversion) |
+   | Operator                                  | Meaning                                 |
+   | ----------------------------------------- | --------------------------------------- |
+   | `==`                                      | Equal                                   |
+   | `=lt=`                                    | Less than                               |
+   | `=le=`                                    | Less than or equal                      |
+   | `=gt=`                                    | Greater than                            |
+   | `=ge=`                                    | Greater than or equal                   |
+   | `=ne=`, `!=`                              | Not equal                               |
+   | `=between=(low,high)`, `=gele=(low,high)` | At least `low` and at most `high`       |
+   | `=gelt=(low,high)`                        | At least `low` and less than `high`     |
+   | `=gtle=(low,high)`                        | Greater than `low` and at most `high`   |
+   | `=gtlt=(low,high)`                        | Greater than `low` and less than `high` |
+   | `=ct=`                                    | Contains (strings)                      |
+   | `=sw=`, `==<value>*`                      | Starts with (strings)                   |
+   | `=ew=`                                    | Ends with (strings)                     |
+   | `=`, `===`                                | Strict equality (no type conversion)    |
+   | `!==`                                     | Strict inequality (no type conversion)  |
 
    ```
    GET /Product/?price=gt=100
    GET /Product/?price=le=20
-   GET /Product/?name==Keyboard*
    GET /Product/?category=software&price=gt=100&price=lt=200
+   GET /Product/?price=between=(100,200)
    ```
 
    For date fields, URL-encode colons as `%3A`:
@@ -1010,13 +1184,7 @@ Apply this rule whenever you need to construct or handle GET requests against Ha
    GET /Product/?listDate=gt=2017-03-08T09%3A30%3A00.000Z
    ```
 
-3. **Chain conditions for range queries**: Omit the attribute name on the second condition to apply it to the same attribute. Only `gt`/`ge` combined with `lt`/`le` is supported.
-
-   ```
-   GET /Product/?price=gt=100&lt=200
-   ```
-
-4. **Apply type conversion**: For FIQL comparators (`==`, `!=`, `=gt=`, etc.), Harper converts values automatically. Use explicit type prefixes to force a specific type.
+3. **Apply type conversion**: For FIQL comparators, Harper converts values automatically. Use explicit type prefixes when needed.
 
    | Syntax                                    | Behavior                                    |
    | ----------------------------------------- | ------------------------------------------- |
@@ -1028,121 +1196,167 @@ Apply this rule whenever you need to construct or handle GET requests against Ha
    | `name==string:some%20text`                | Keep as string with URL decode              |
    | `name==date:2024-01-05T20%3A07%3A27.955Z` | Explicit Date conversion                    |
 
-   For strict operators (`=`, `===`, `!==`), no automatic type conversion is applied.
+   If the attribute declares a type in the schema (e.g., `Float`), values are always converted to that type before searching. For strict operators (`=`, `===`, `!==`), no automatic type conversion is applied.
 
-5. **Combine conditions with OR logic**: Use `|` instead of `&`.
+4. **Query for null values**: Use `=null` to match records storing `null`; use `=ne=null` to match records with a present, non-null value. A record that omits the attribute matches neither.
+
+   ```
+   GET /Product/?discount=null
+   GET /Product/?discount=ne=null
+   ```
+
+   Null bound rules for range comparators:
+   - A `null` lower bound means no lower bound: `ge=null` and `gt=null` match every non-null value, and `between=(null,10)` returns the same records as `le=10`.
+   - A `null` upper bound: `lt=null` and `le=null` match nothing.
+   - No range comparator (`lt`, `le`, `gt`, `ge`, `between`, etc.) matches a null or omitted value.
+
+5. **Chain range conditions**: Omit the attribute name on the second condition to apply it to the same attribute. Only `gt`/`ge` combined with `lt`/`le` is supported.
+
+   ```
+   GET /Product/?price=gt=100&lt=200
+   ```
+
+6. **Combine conditions with OR**: Use `|` instead of `&` for OR logic.
 
    ```
    GET /Product/?rating=5|featured=true
    ```
 
-6. **Group conditions**: Use parentheses or square brackets to control evaluation order. Prefer square brackets when building queries from user input, since standard URI encoding safely encodes `[` and `]`.
+7. **Group conditions**: Use parentheses or square brackets to control precedence. Prefer square brackets when constructing queries from user input.
 
    ```
    GET /Product/?rating=5|(price=gt=100&price=lt=200)
    GET /Product/?rating=5&[tag=fast|tag=scalable|tag=efficient]
    ```
 
-   Build grouped queries in JavaScript:
-
    ```javascript
    let url = `/Product/?rating=5&[${tags.map(encodeURIComponent).join('|')}]`;
    ```
 
-7. **Select specific properties with `select()`**: Append `select()` as a query function separated by `&`.
+8. **Select fields with `select()`**: Specify which properties to include in the response.
 
-   | Syntax                                 | Returns                                     |
-   | -------------------------------------- | ------------------------------------------- |
-   | `?select(property)`                    | Values of a single property directly        |
-   | `?select(property1,property2)`         | Objects with only the specified properties  |
-   | `?select([property1,property2])`       | Arrays of property values                   |
-   | `?select(property1,)`                  | Objects with a single specified property    |
-   | `?select(property{subProp1,subProp2})` | Nested objects with specific sub-properties |
+   | Syntax                                 | Returns                                           |
+   | -------------------------------------- | ------------------------------------------------- |
+   | `?select(property)`                    | Values of a single property directly              |
+   | `?select(property1,property2)`         | Objects with only the specified properties        |
+   | `?select([property1,property2])`       | Arrays of property values                         |
+   | `?select(property1,)`                  | Objects with a single specified property          |
+   | `?select(property{subProp1,subProp2})` | Nested objects with specific sub-properties       |
+   | `?select(id,products[limit(1)])`       | Parents with a constrained relationship selection |
 
    ```
    GET /Product/?category=software&select(name)
    GET /Product/?brand.name=Microsoft&select(name,brand{name})
    ```
 
-8. **Limit results with `limit(end)` or `limit(start,end)`**: Append as a query function.
+9. **Paginate with `limit(end)` or `limit(start,end)`**: Return records in a zero-based window from `start` (inclusive) to `end` (exclusive). `limit(end)` starts at zero.
 
    ```
    GET /Product/?rating=gt=3&inStock=true&select(rating,name)&limit(20)
    GET /Product/?rating=gt=3&limit(10,30)
    ```
 
-9. **Sort results with `sort(property)` or `sort(+property,-property,...)`**: Prefix `+` or no prefix = ascending; `-` = descending. List multiple properties to break ties in order.
+10. **Sort with `sort(property)` or `sort(+property,-property,...)`**: Prefix `+` or no prefix = ascending; `-` = descending. Multiple properties break ties in order.
 
-   ```
-   GET /Product/?rating=gt=3&sort(+name)
-   GET /Product/?sort(+rating,-price)
-   ```
+    ```
+    GET /Product/?rating=gt=3&sort(+name)
+    GET /Product/?sort(+rating,-price)
+    ```
 
-10. **Paginate with a total count**: Use `limit(start,end)` for paging and send a `Prefer` request header to receive a total match count.
+11. **Request a total count**: Send a `Prefer` header on `GET` or `HEAD` requests. Counting requires a bounded page (`end - start` no larger than 10,000; window end no larger than 1,000,000).
 
-    | `Prefer` value    | Meaning                                  |
-    | ----------------- | ---------------------------------------- |
-    | `count=exact`     | Exact count of matching records (opt-in) |
-    | `count=estimated` | Fast approximate count                   |
+    | Value             | Meaning                                                                   |
+    | ----------------- | ------------------------------------------------------------------------- |
+    | `count=exact`     | Exact number of matching records (must be enabled via `exactCount: true`) |
+    | `count=estimated` | Fast planner/table estimate; cheap and approximate                        |
 
     ```
     GET /Product/?category=software&limit(0,25)
     Prefer: count=exact
     ```
 
-    The server responds with:
+    Response headers:
 
-    | Header               | Example           | Description                                            |
-    | -------------------- | ----------------- | ------------------------------------------------------ |
-    | `Content-Range`      | `items 0-24/1234` | 0-based inclusive range out of total matching records  |
-    | `Range-Unit`         | `items`           | Unit used by `Content-Range`                           |
-    | `Preference-Applied` | `count=exact`     | Count mode the server applied (`exact` or `estimated`) |
+    | Header               | Example           | Description                          |
+    | -------------------- | ----------------- | ------------------------------------ |
+    | `Content-Range`      | `items 0-24/1234` | 0-based inclusive range out of total |
+    | `Range-Unit`         | `items`           | Unit used by `Content-Range`         |
+    | `Preference-Applied` | `count=exact`     | Count mode the server applied        |
 
-    The response status is always `200`. When the total cannot be produced, it is reported as `*` (e.g., `Content-Range: items 0-24/*`).
-
-    Enable exact counts in the application's REST configuration:
+    Enable exact counts in REST configuration:
 
     ```yaml
     rest:
       exactCount: true
     ```
 
-    Without this, a `count=exact` request is served as an estimate.
+12. **Use full-text operators**: For a `FullText` field carrying `@fullText`, use the field name as the query attribute with a full-text comparator. Supported operators: `matches`, `matches_all`, `matches_phrase`, `matches_prefix`, `matches_fuzzy`, `matches_fuzzy_prefix`, plus a `not_` form of each. A negated full-text condition requires a non-negated condition on the same index. Repeat the parameter to provide both conditions.
 
-11. **Query across relationships using dot syntax**: Define relationships in the schema with `@relationship`, then filter and select across them.
+    Use operators like `=matches=`, `=matches_phrase=`, `=matches_prefix=`, and `=matches_fuzzy=` with the full-text field name. The REST URL syntax searches every source field in the index, so the caller must be allowed to read every source field.
+
+    ```
+    GET /Product/?catalogSearch=matches=waterproof%20trail
+    GET /Product/?catalogSearch=matches_phrase=trail%20running
+    GET /Product/?catalogSearch=matches_prefix=waterproof%20tra&limit(10)
+    GET /Product/?catalogSearch=matches=waterproof&catalogSearch=not_matches=leather
+    GET /Product/?catalogSearch=matches_prefix=waterproof%20tra&limit(100,110)
+    ```
+
+13. **Query across relationships**: Use dot-syntax on indexed, `@relationship`-defined attributes. The queried attribute must be accessible. Selecting a relationship without an outer dot-syntax filter behaves as a LEFT JOIN. An outer filter joined with `&` removes parents without a qualifying related record. An outer relationship filter narrows nested relationship results. A filter inside `select(...,products[...])` only narrows the projected children; it does not remove a parent.
 
     ```
     GET /Product/?brand.name=Microsoft
-    GET /Brand/?products.name=Keyboard
     GET /Product/?brand.name=Microsoft&select(name,brand{name})
     ```
 
-    Filtering on a related attribute produces INNER JOIN behavior. Selecting a relationship without filtering produces LEFT JOIN behavior — the property is omitted if the foreign key is null or references a non-existent record.
-
-12. **Access a specific property by URL**: Append the property name with dot syntax to the record ID.
+14. **Apply conditions one related record must meet**: Use brackets after the relationship name to require a single related record to satisfy all enclosed conditions.
 
     ```
-    GET /MyTable/123.propertyName
+    GET /Brand/?products[name=Keyboard&price=ge=30]
     ```
 
-    This only works for declared schema properties. The suffixes `.json`, `.cbor`, `.msgpack`, and `.csv` are reserved as content-type selectors.
+15. **Filter and page nested relationships**: Use square brackets inside `select()` to apply conditions, sort, and pagination to each parent's related records.
+
+    ```
+    GET /Brand/?select(id,name,products[price=ge=number:30&sort(price)&limit(1)&select(id,name,price)])
+    ```
+
+    | Nested option      | Behavior                                               |
+    | ------------------ | ------------------------------------------------------ |
+    | Conditions         | Qualify children; combine with `&`, `\|`, and groups   |
+    | `sort(price)`      | Order eligible children before pagination              |
+    | `limit(end)`       | Return at most `end` children per parent               |
+    | `limit(start,end)` | Skip `start` children and return at most `end - start` |
+    | `select(id,price)` | Project fields from returned children                  |
 
 #### Examples
 
-**Range filter with select and sort:**
+##### Range filter with type conversion
 
 ```
-GET /Product/?category=software&price=gt=100&price=lt=200&select(name,price)&sort(+price)
+GET /Product/?price=gt=100&price=lt=200
 ```
 
-**Paginated request with exact count:**
+##### Null query
+
+```
+GET /Product/?discount=null
+GET /Product/?discount=ne=null
+```
+
+##### Select with sort and limit
+
+```
+GET /Product/?rating=gt=3&inStock=true&select(rating,name)&limit(20)
+GET /Product/?sort(+rating,-price)
+```
+
+##### Paginated request with exact count
 
 ```
 GET /Product/?category=software&limit(0,25)
 Prefer: count=exact
 ```
-
-Response headers:
 
 ```
 HTTP/1.1 200 OK
@@ -1151,59 +1365,55 @@ Range-Unit: items
 Preference-Applied: count=exact
 ```
 
-**Relationship schema and join query:**
-
-```graphql
-type Product @table @export {
-	id: Long @primaryKey
-	name: String
-	brandId: Long @indexed
-	brand: Brand @relationship(from: "brandId")
-}
-type Brand @table @export {
-	id: Long @primaryKey
-	name: String
-	products: [Product] @relationship(to: "brandId")
-}
-```
+##### Relationship query with nested selection
 
 ```
-GET /Product/?brand.name=Microsoft&select(name,brand{name,id})
+GET /Brand/?products.price=ge=number:30&select(id,name,products[sort(price)&limit(1)&select(id,name,price)])
 ```
 
-**Many-to-many relationship:**
-
-```graphql
-type Product @table @export {
-	id: Long @primaryKey
-	name: String
-	resellerIds: [Long] @indexed
-	resellers: [Reseller] @relationship(from: "resellerIds")
-}
-```
-
-```
-GET /Product/?resellers.name=Cool Shop&select(id,name,resellers{name,id})
-```
-
-**OR grouping with user-supplied tags:**
+##### OR grouping constructed from JavaScript
 
 ```javascript
 let url = `/Product/?rating=5&[${tags.map(encodeURIComponent).join('|')}]`;
 ```
 
+##### Many-to-many relationship query
+
+```
+GET /Product/?resellers.name=Cool Shop&select(id,name,resellers{name,id})
+```
+
+##### Full-text search
+
+```
+GET /Product/?catalogSearch=matches=waterproof%20trail
+GET /Product/?catalogSearch=matches_prefix=waterproof%20tra&limit(100,110)
+GET /Product/?catalogSearch=matches=waterproof&catalogSearch=not_matches=leather
+```
+
 #### Notes
 
-- The queried attribute must be indexed for basic attribute filtering to execute. For multi-attribute queries, only one attribute needs to be indexed.
-- Null indexing requires indexes created after the feature was introduced. Rebuild existing indexes (remove and re-add) to support `name==null` queries.
-- `limit()` must be a non-negative integer no larger than **10,000**, and the requested window (offset + limit) no larger than **1,000,000**, for count headers to be returned.
-- A `HEAD` request with a `Prefer: count=exact` header returns count headers with no body — it saves bandwidth but still scans the matched set.
-- When CORS is enabled, `Content-Range`, `Range-Unit`, and `Preference-Applied` are added to `Access-Control-Expose-Headers` automatically.
-- Operators `!=` and `=ct=` (contains) do not produce cardinality estimates; the total is reported as `*` when these are used with `count=exact`.
+- Only indexed attributes can lead a filter query. Multiple attributes can be combined — only one needs to be indexed for the query to execute.
+- For null indexing (`discount=null`), only indexes created in v4.3.0 or later support it. Existing indexes must be rebuilt (removed and re-added).
+- Strict operators (`=`, `===`, `!==`) perform no automatic type conversion; the value is decoded as a URL-encoded string.
+- `sort(property)` and `sort(+property,-property,...)` applied when a condition cannot use the sort attribute's index causes Harper to collect and sort every matching record in memory before applying `limit()` — a small page does not reduce the work.
+- `limit(end)` uses an exclusive end: `limit(20)` returns records 0–19.
+- `limit(0)` returns no children without reading them. Invalid nested bounds (negative or fractional values) return HTTP 400.
+- The response status for paginated results is always `200`; Harper does not use `206 Partial Content`. `Content-Range` is informational.
+- Without `exactCount: true`, a `count=exact` request is served as an estimate (`Preference-Applied: count=estimated`). When the total cannot be produced, it is reported as `.../*` (e.g., `Content-Range: items 0-24/*`). `Preference-Applied` still echoes the requested mode, so an unavailable total (`.../*`) is distinct from a request that asked for no count.
+- Full-text queries cannot provide an exact total count; `Prefer: count=exact` returns `Content-Range: items <range>/*` for full-text indexes.
+- When CORS is enabled, `Content-Range`, `Range-Unit`, and `Preference-Applied` are added to `Access-Control-Expose-Headers`.
+- For JSON-array responses from full-text queries, check for a terminal error object shaped like `{ "error": "ErrorName: message" }` and treat the response as failed. A stream or JSON-parse error is also a failed page, not a record.
+- Querying through a relationship requires read permission on the related table and each related attribute named in a condition; without it, Harper returns HTTP 403.
+- Nested filters require a table-backed relationship. Filters on plain JSON projections or full-text predicates inside a relationship selection return HTTP 400.
+- Access a specific property of a record by appending it with dot syntax: `GET /MyTable/123.propertyName`. This only works for declared properties.
+- The suffixes `.json`, `.cbor`, `.msgpack`, and `.csv` are reserved as content-type selectors and take precedence over a property of the same name.
 
 ### 2.3 Real-Time Apps with WebSockets and Pub/Sub
 
 Instructions for the agent to follow when building real-time features in Harper using WebSockets and Pub/Sub.
+
+**Instead of:** Socket.io, `ws`, Pusher, Ably, Redis pub/sub, a separate MQTT broker. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
@@ -1297,252 +1507,252 @@ export class Example extends Resource {
 
 Instructions for the agent to handle user authentication, sessions, and JWT token issuance in Harper Resources.
 
+**Instead of:** Hand-rolled sessions, `passport`, `jsonwebtoken`, `bcrypt`. Use this rule rather than adding that service. See `harper-architecture`.
+
 #### When to Use
 
-Apply this rule when implementing login/logout flows, reading the current authenticated user, issuing or refreshing JWT tokens, or minting scoped tokens from a custom Resource. Use it whenever a Resource must gate behavior on identity or credentials. See [custom-resources.md](custom-resources.md) for the broader Resource authoring model.
+Apply this rule when implementing sign-in/sign-out flows, reading the current authenticated user, issuing or refreshing JWT tokens, or minting scoped tokens from a custom Resource. Use it whenever a Resource must inspect, establish, or delegate authentication state. See [custom-resources.md](custom-resources.md) for the broader Resource authoring context.
 
 #### How It Works
 
-##### 1. Reading the Current Authenticated User
+##### Reading the Current User
 
-**In an instance method**, call `getCurrentUser()` to get the user associated with the current request, or `undefined` if unauthenticated. The returned object exposes `username`, `role`, and `role.permission` flags.
+1. **Use `getCurrentUser()` in instance methods**: Call `getCurrentUser()` on a Resource instance to get the current authenticated user, or `undefined` if no user is authenticated. The returned object exposes `username`, `role`, and `role.permission` flags.
 
-**In a static verb**, read the user from the `context` argument instead — `context.user`:
+2. **Use `context.user` in static verbs**: Static verbs receive the context as a trailing argument. Read the current authenticated user from `context?.user`:
 
-```javascript
-static async get(_target, context) {
-    const user = context?.user;
-    if (!user) return new Response(null, { status: 401 });
-    return { username: user.username, role: user.role };
-}
-```
+   ```javascript
+   static async get(_target, context) {
+     const user = context?.user;
+     if (!user) return new Response(null, { status: 401 });
+     return { username: user.username, role: user.role };
+   }
+   ```
 
-##### 2. Reading the Full Context
+3. **Use `getContext()` for dual-path static methods**: `getContext()` is a Resource instance method. For static methods that must work both via HTTP and direct server-side calls, import `getContext()` from the `harper` module. Static verbs receive context as the trailing argument — `(target, context)` for `get`/`delete`, `(target, data, context)` for `put`/`patch`/`post`.
 
-**In an instance method**, call `getContext()` to retrieve the current context, which includes:
+4. **Access HTTP-specific context properties**: When triggered by HTTP, the context is the `Request` object with additional properties. Use these to read request metadata or set response headers:
 
-- `user` — User object with username, role, and authorization information
-- `transaction` — The current transaction
+   | Property          | Description                                                                      |
+   | ----------------- | -------------------------------------------------------------------------------- |
+   | `url`             | Full local path including query string                                           |
+   | `method`          | HTTP method                                                                      |
+   | `headers`         | Request headers (`context.headers.get(name)`)                                    |
+   | `responseHeaders` | Response headers (`context.responseHeaders.set(name, value)`)                    |
+   | `pathname`        | Path without query string                                                        |
+   | `host`            | Host from the `Host` header                                                      |
+   | `ip`              | Client IP address                                                                |
+   | `body`            | Raw Node.js `Readable` stream (if a request body exists)                         |
+   | `data`            | Promise resolving to the deserialized request body                               |
+   | `lastModified`    | Controls `ETag`/`Last-Modified` response header                                  |
+   | `requestContext`  | (Source resources only) Context of the upstream resource making the data request |
+   | `transaction`     | Current transaction                                                              |
 
-**In a static verb**, the context is the trailing argument:
+   When triggered by HTTP, the context also exposes `url`, `method`, `headers`, `responseHeaders`, `pathname`, `host`, `ip`, `body`, `data`, `lastModified`, and `requestContext`.
 
-- `(target, context)` for `get`/`delete`
-- `(target, data, context)` for `put`/`patch`/`post`
+##### Session-Based Login and Logout
 
-When triggered by HTTP, the context also exposes `url`, `method`, `headers`, `responseHeaders`, `pathname`, `host`, `ip`, `body`, `data`, `lastModified`, and `requestContext`.
+5. **Enable sessions in config**: Set `authentication.enableSessions: true` in `harperdb-config.yaml` before using `context.login` or `context.session`.
 
-##### 3. Handling Sessions and Login
+6. **Implement sign-in with `context.login`**: Call `context.login(username, password)` in a static `post` verb. It verifies credentials and establishes the session cookie on success:
 
-Enable sessions in `harper-config.yaml`:
+   ```javascript
+   export class SignIn extends Resource {
+   	static async post(_target, data, context) {
+   		const { username, password } = (await data) ?? {};
+   		try {
+   			await context.login(username, password);
+   		} catch {
+   			return new Response('Invalid credentials', { status: 403 });
+   		}
+   		return new Response('Logged in', { status: 200 });
+   	}
+   }
+   ```
 
-```yaml
-authentication:
-  enableSessions: true
-```
+7. **Implement sign-out by clearing the session user**: Use `context.session.update({ user: null })` — `update` is the session's only mutator. Test `context?.session?.user` to detect an established session, because `context.session` is an empty object (not `undefined`) when sessions are enabled and no session cookie is present:
 
-Use `context.login` in a static `post` verb to verify credentials and establish a session cookie:
+   ```javascript
+   export class SignOut extends Resource {
+   	static async post(_target, _data, context) {
+   		if (!context?.session?.user) return new Response(null, { status: 401 });
+   		await context.session.update({ user: null });
+   		return new Response('Logged out', { status: 200 });
+   	}
+   }
+   ```
 
-```javascript
-export class SignIn extends Resource {
-	static async post(_target, data, context) {
-		const { username, password } = (await data) ?? {};
-		try {
-			await context.login(username, password);
-		} catch {
-			return new Response('Invalid credentials', { status: 403 });
-		}
-		return new Response('Logged in', { status: 200 });
-	}
-}
+   Cookie-based sessions are intended for browser clients. For non-browser clients, use JWT issuance.
 
-export class SignOut extends Resource {
-	static async post(_target, _data, context) {
-		if (!context?.session?.user) return new Response(null, { status: 401 });
-		await context.session.update({ user: null });
-		return new Response('Logged out', { status: 200 });
-	}
-}
-```
+##### JWT Token Issuance
 
-- `context.login(username, password)` verifies credentials and sets the session cookie on success.
-- To end a session, call `context.session.update({ user: null })` — `update` is the session's only mutator.
-- `context.session` is an empty object (not `undefined`) when sessions are enabled and no session cookie is present; test `context?.session?.user` to detect an established session.
-- Cookie-based sessions are for browser clients. For non-browser clients, use JWT issuance.
+8. **Call `create_authentication_tokens` with credentials**: Send `username` and `password` in the request body. No `Authorization` header is required when credentials are in the body:
 
-##### 4. Creating Authentication Tokens
+   ```json
+   {
+   	"operation": "create_authentication_tokens",
+   	"username": "username",
+   	"password": "password"
+   }
+   ```
 
-Call `create_authentication_tokens` with credentials in the body — no `Authorization` header is required when `username` and `password` are supplied:
+   Response:
 
-```json
-{
-	"operation": "create_authentication_tokens",
-	"username": "username",
-	"password": "password"
-}
-```
+   ```json
+   {
+   	"operation_token": "<jwt-operation-token>",
+   	"refresh_token": "<jwt-refresh-token>"
+   }
+   ```
 
-Response:
+9. **Pass the `operation_token` as a Bearer token** on subsequent requests:
 
-```json
-{
-	"operation_token": "<jwt-operation-token>",
-	"refresh_token": "<jwt-refresh-token>"
-}
-```
+   ```bash
+   curl --location --request POST 'http://localhost:9925' \
+     --header 'Content-Type: application/json' \
+     --header 'Authorization: Bearer <operation_token>' \
+     --data-raw '{
+         "operation": "search_by_hash",
+         "schema": "dev",
+         "table": "dog",
+         "hash_values": [1],
+         "get_attributes": ["*"]
+     }'
+   ```
 
-Pass the `operation_token` as a `Bearer` token on subsequent requests:
+10. **Refresh an expired `operation_token`** using `refresh_operation_token`. Pass the `refresh_token` as `Bearer <refresh_token>`:
 
-```bash
-curl --location --request POST 'http://localhost:9925' \
-  --header 'Content-Type: application/json' \
-  --header 'Authorization: Bearer <operation_token>' \
-  --data-raw '{
-      "operation": "search_by_hash",
-      "schema": "dev",
-      "table": "dog",
-      "hash_values": [1],
-      "get_attributes": ["*"]
-  }'
-```
+    ```bash
+    curl --location --request POST 'http://localhost:9925' \
+      --header 'Content-Type: application/json' \
+      --header 'Authorization: Bearer <refresh_token>' \
+      --data-raw '{
+        "operation": "refresh_operation_token"
+      }'
+    ```
 
-##### 5. Refreshing the Operation Token
+    Response:
 
-When the `operation_token` expires, pass the `refresh_token` as `Bearer <refresh_token>` and call `refresh_operation_token`:
+    ```json
+    {
+    	"operation_token": "<new-jwt-operation-token>"
+    }
+    ```
 
-```bash
-curl --location --request POST 'http://localhost:9925' \
-  --header 'Content-Type: application/json' \
-  --header 'Authorization: Bearer <refresh_token>' \
-  --data-raw '{
-    "operation": "refresh_operation_token"
-  }'
-```
+    When both tokens have expired, call `create_authentication_tokens` again with username and password.
 
-Response:
+##### Scoped Tokens (Inline Role)
 
-```json
-{
-	"operation_token": "<new-jwt-operation-token>"
-}
-```
+11. **Mint a scoped token as a `super_user`**: Pass `role` as an inline role-shaped object using the same `permission` structure as `add_role`. The minter must be authenticated as a `super_user`; no `password` may be included in the body. Use `expires_in` to set the token lifetime:
 
-When both tokens have expired, call `create_authentication_tokens` again with username and password.
+    ```json
+    {
+    	"operation": "create_authentication_tokens",
+    	"username": "reporting-service",
+    	"role": {
+    		"permission": {
+    			"operations": ["read_only"],
+    			"dev": {
+    				"tables": {
+    					"dog": {
+    						"read": true,
+    						"insert": false,
+    						"update": false,
+    						"delete": false,
+    						"attribute_permissions": []
+    					}
+    				}
+    			}
+    		}
+    	},
+    	"expires_in": "7d"
+    }
+    ```
 
-##### 6. Minting Scoped Tokens
+    Authenticate the mint request with Basic Authentication or an existing `super_user` `operation_token`:
 
-A `super_user` can mint a scoped token with embedded permissions using `create_authentication_tokens` with an inline `role`. The minter must be authenticated; no `password` may be included in the body. Use `add_role`-style `permission` structure:
+    ```bash
+    curl --location --request POST 'http://localhost:9925' \
+      --header 'Content-Type: application/json' \
+      --header 'Authorization: Basic <base64 of super_user:password>' \
+      --data-raw '{
+          "operation": "create_authentication_tokens",
+          "username": "reporting-service",
+          "role": { "permission": { "operations": ["read_only"] } },
+          "expires_in": "7d"
+      }'
+    ```
 
-```json
-{
-	"operation": "create_authentication_tokens",
-	"username": "reporting-service",
-	"role": {
-		"permission": {
-			"operations": ["read_only"],
-			"dev": {
-				"tables": {
-					"dog": {
-						"read": true,
-						"insert": false,
-						"update": false,
-						"delete": false,
-						"attribute_permissions": []
-					}
-				}
-			}
-		}
-	},
-	"expires_in": "7d"
-}
-```
+    Key constraints:
+    - `username` is attribution only and must not name an existing user.
+    - No refresh token is issued; no user record is created.
+    - Scoped tokens cannot be revoked before expiry — prefer short lifetimes.
+    - `super_user` and `cluster_user` are always forced to `false` in the embedded role.
+    - In **mixed-version** clusters, only nodes with scoped-token support accept these tokens; older nodes reject them with a 401.
 
-Authenticate the mint request with Basic Authentication or an existing `super_user` `operation_token`:
+##### Issuing Tokens from a Custom Resource
 
-```bash
-curl --location --request POST 'http://localhost:9925' \
-  --header 'Content-Type: application/json' \
-  --header 'Authorization: Basic <base64 of super_user:password>' \
-  --data-raw '{
-      "operation": "create_authentication_tokens",
-      "username": "reporting-service",
-      "role": { "permission": { "operations": ["read_only"] } },
-      "expires_in": "7d"
-  }'
-```
+12. **Use `server.operation()` to mint tokens programmatically**: Import `server` from `harper` and call `server.operation(operation, context, authorize)`. Pass `authorize: true` as the **third argument** when the operation should run as the current authenticated user; omit it or pass `false` when the operation supplies its own credentials:
 
-Key constraints for scoped tokens:
+    ```javascript
+    import { Resource, server } from 'harper';
 
-- `username` is attribution only and must not name an existing user.
-- No refresh token is issued; no user record is created.
-- Scoped tokens cannot be revoked before expiry — choose `expires_in` carefully and prefer short lifetimes.
-- `super_user` and `cluster_user` are always forced to `false` in the embedded role.
-- In **mixed-version** clusters, only nodes with scoped-token support accept these tokens; older nodes reject them with 401.
+    export class IssueTokens extends Resource {
+    	static async get(_target, context) {
+    		// Caller is already authenticated — issue tokens for the current authenticated user.
+    		const { operation_token, refresh_token } = await server.operation(
+    			{ operation: 'create_authentication_tokens' },
+    			context,
+    			true,
+    		);
+    		return { operation_token, refresh_token };
+    	}
 
-##### 7. Issuing Tokens from a Custom Resource
+    	static async post(_target, data) {
+    		// Caller provides credentials in the body.
+    		const { username, password } = await data;
+    		if (!username || !password) {
+    			return new Response('username and password required', { status: 400 });
+    		}
+    		const { operation_token, refresh_token } = await server.operation({
+    			operation: 'create_authentication_tokens',
+    			username,
+    			password,
+    		});
+    		return { operation_token, refresh_token };
+    	}
+    }
 
-Use `server.operation()` to mint tokens programmatically inside a Resource. Pass `authorize: true` as the **third argument** when the operation should run as the current authenticated user:
+    export class RefreshJWT extends Resource {
+    	static async post(_target, data) {
+    		const { refresh_token } = await data;
+    		if (!refresh_token) {
+    			return new Response('refresh_token required', { status: 400 });
+    		}
+    		const { operation_token } = await server.operation({
+    			operation: 'refresh_operation_token',
+    			refresh_token,
+    		});
+    		return { operation_token };
+    	}
+    }
+    ```
 
-```javascript
-import { Resource, server } from 'harper';
+##### Token Expiry Configuration
 
-export class IssueTokens extends Resource {
-	static async get(_target, context) {
-		// Issue tokens for the current authenticated user
-		const { operation_token, refresh_token } = await server.operation(
-			{ operation: 'create_authentication_tokens' },
-			context,
-			true, // third argument: authorize as current user
-		);
-		return { operation_token, refresh_token };
-	}
+13. **Configure token timeouts** in `harper-config.yaml` under the `authentication` section:
 
-	static async post(_target, data) {
-		// Issue tokens from credentials supplied in the body
-		const { username, password } = await data;
-		if (!username || !password) {
-			return new Response('username and password required', { status: 400 });
-		}
-		const { operation_token, refresh_token } = await server.operation({
-			operation: 'create_authentication_tokens',
-			username,
-			password,
-		});
-		return { operation_token, refresh_token };
-	}
-}
+    ```yaml
+    authentication:
+      operationTokenTimeout: 1d # Default: 1 day
+      refreshTokenTimeout: 30d # Default: 30 days
+    ```
 
-export class RefreshJWT extends Resource {
-	static async post(_target, data) {
-		const { refresh_token } = await data;
-		if (!refresh_token) {
-			return new Response('refresh_token required', { status: 400 });
-		}
-		const { operation_token } = await server.operation({
-			operation: 'refresh_operation_token',
-			refresh_token,
-		});
-		return { operation_token };
-	}
-}
-```
-
-Omit the third argument (or pass `false`) when the operation supplies its own credentials.
-
-##### 8. Configuring Token Expiry
-
-Set timeouts in `harper-config.yaml` under the `authentication` section:
-
-```yaml
-authentication:
-  operationTokenTimeout: 1d # Default: 1 day
-  refreshTokenTimeout: 30d # Default: 30 days
-```
-
-Valid duration strings follow the `jsonwebtoken` package format (e.g., `1d`, `12h`, `60m`). The `expires_in` field on scoped token minting accepts the same format.
+    Valid duration strings follow the `jsonwebtoken` package format (e.g., `1d`, `12h`, `60m`).
 
 #### Examples
 
-##### Full Sign-In / Sign-Out Resource
+##### Full sign-in/sign-out Resource pair
 
 ```javascript
 export class SignIn extends Resource {
@@ -1566,17 +1776,7 @@ export class SignOut extends Resource {
 }
 ```
 
-##### Reading the Current Authenticated User in a Static Verb
-
-```javascript
-static async get(_target, context) {
-    const user = context?.user;
-    if (!user) return new Response(null, { status: 401 });
-    return { username: user.username, role: user.role };
-}
-```
-
-##### Minting Tokens via cURL
+##### Minting tokens via the Operations API
 
 ```bash
 curl --location --request POST 'http://localhost:9925' \
@@ -1590,12 +1790,12 @@ curl --location --request POST 'http://localhost:9925' \
 
 #### Notes
 
-- JWT authentication is **preferred over Basic Auth** when you want to avoid sending credentials on every request, your client can store tokens, or you have multiple sequential requests. For simple or **server-to-server** scenarios, use **Basic Authentication**.
+- **JWT is preferred over Basic Auth** for clients that can store tokens, want to avoid sending credentials on every request, or make multiple sequential requests. For simple or **server-to-server** scenarios, use Basic Authentication.
 - Always use **HTTPS** in production to protect tokens in transit.
-- Treat tokens like passwords. If a token is compromised, it remains valid until expiry — use shorter `operationTokenTimeout` values in high-security environments.
-- `context.login` and `context.session` require `enableSessions: true` in `harperdb-config.yaml`; they are for browser clients only.
-- The `server.operation()` third argument (`authorize: true`) attributes the operation to — and permission-checks against — the current authenticated user. Omit it when supplying credentials directly in the operation body.
-- In **mixed-version** clusters, scoped tokens are only accepted by nodes that support them; older nodes return 401.
+- Treat tokens like passwords. Because scoped tokens cannot be revoked before expiry, set short `expires_in` values in high-security environments and consider lowering `operationTokenTimeout`.
+- A caller authenticated by a Bearer validator cannot mint tokens via the passwordless form — it must supply `username` and `password`.
+- `enableSessions` is required in `harperdb-config.yaml` for `context.login` and `context.session` to be available.
+- The **third argument** (`authorize: true`) to `server.operation()` attributes the operation to — and permission-checks against — the calling user.
 
 ## 3. Logic & Extension
 
@@ -1603,13 +1803,15 @@ curl --location --request POST 'http://localhost:9925' \
 
 Instructions for the agent to follow when defining custom REST endpoints with JavaScript or TypeScript in Harper.
 
+**Instead of:** Express, Fastify, or Koa route handlers; serverless functions. Use this rule rather than adding that service. See `harper-architecture`.
+
 #### When to Use
 
-Apply this rule when you need to create custom HTTP endpoints, wrap external APIs, or register routes programmatically in a Harper application. Use it any time business logic must live outside a table-backed schema, or when you need fine-grained control over URL shape and path parameters.
+Apply this rule when creating custom HTTP endpoints in a Harper application, wrapping external APIs as resources, or registering endpoints programmatically. Use it whenever the built-in table endpoints are insufficient and business logic must live in a dedicated `Resource` class.
 
 #### How It Works
 
-1. **Import `Resource` from the `harper` package**: Always import explicitly rather than relying on globals.
+1. **Import `Resource` from `harper`**: Always import from the `harper` package rather than relying on globals.
 
    ```javascript
    import { tables, Resource } from 'harper';
@@ -1633,7 +1835,7 @@ Apply this rule when you need to create custom HTTP endpoints, wrap external API
    }
    ```
 
-3. **Use `static` async methods to call external services**: Each HTTP verb maps to a `static` method of the same lowercase name.
+3. **Implement async methods for external APIs**: Use `static async` methods to fetch or write to external services.
 
    ```javascript
    export class MyExternalData extends Resource {
@@ -1649,22 +1851,31 @@ Apply this rule when you need to create custom HTTP endpoints, wrap external API
    		});
    	}
    }
+
+   // Use as a cache source for a local table
+   tables.MyCache.sourcedFrom(MyExternalData);
    ```
 
-4. **Control the URL by choosing the export form**: The shape of the export determines the resulting URL path.
+4. **Control the URL by choosing an export form**: The shape of the export determines the resulting URL path.
 
    | Export form                                 | URL             | Notes                                                           |
    | ------------------------------------------- | --------------- | --------------------------------------------------------------- |
-   | `export class Foo extends Resource {}`      | `/Foo/`         | Class name becomes the path segment; case-sensitive.            |
+   | `export class Foo extends Resource {}`      | `/Foo/`         | Class name becomes the path segment. Case-sensitive.            |
    | `export const Bar = { Foo };`               | `/Bar/Foo/`     | Nest under an object to add a path prefix.                      |
    | `export const bar = { 'foo-baz': Foo };`    | `/bar/foo-baz/` | Use object keys for lowercase, hyphens, or non-identifier URLs. |
    | `export { Foo as '/widget/:id' }`           | `/widget/:id`   | Rename the export to set the path directly.                     |
    | `static path = '/widget/:id'` (class field) | `/widget/:id`   | Declare path on the class; overrides the export name.           |
-   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration; useful when the path is dynamic.     |
+   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration for dynamic paths.                    |
 
    URL path matching is case-sensitive — `/Foo/` and `/foo/` are different endpoints.
 
-5. **Declare dynamic path segments with `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values are bound onto `target.<name>`.
+5. **Register programmatically when the path is dynamic**: Use `server.resources.set(` to register a resource without a static export.
+
+   ```javascript
+   server.resources.set('my-path', Foo);
+   ```
+
+6. **Declare path parameters using `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values are bound onto `target.<name>`.
 
    ```javascript
    export class Widget extends Resource {
@@ -1690,20 +1901,9 @@ Apply this rule when you need to create custom HTTP endpoints, wrap external API
    - `static path` takes precedence over the export name.
    - Exact and static paths always win over parameterized ones. Among parameterized routes, more specific paths win: a literal segment beats `:param`, which beats `*`, compared left to right.
 
-6. **Register programmatically when the path is dynamic**: Use `server.resources.set(` with a path string and the resource class.
-
-   ```javascript
-   server.resources.set('my-path', Foo);
-   ```
-
-7. **Optionally use a resource as a cache source for a local table**: Call `sourcedFrom` on the target table.
-   ```javascript
-   tables.MyCache.sourcedFrom(MyExternalData);
-   ```
-
 #### Examples
 
-**Custom endpoint with external API wrapping:**
+**Custom endpoint with external API wrapping and cache sourcing:**
 
 ```javascript
 import { tables, Resource } from 'harper';
@@ -1732,18 +1932,9 @@ tables.MyCache.sourcedFrom(MyExternalData);
 import { Resource } from 'harper';
 
 export class Widget extends Resource {
-	// GET /widget/10/action/jump  ->  target.id === '10', target.action === 'jump'
 	static path = '/widget/:id/action/:action';
 	static get(target) {
 		return { id: target.id, action: target.action };
-	}
-}
-
-export class Files extends Resource {
-	// GET /files/a/b/c.txt  ->  target.rest === 'a/b/c.txt'
-	static path = '/files/*rest';
-	static get(target) {
-		return { path: target.rest };
 	}
 }
 ```
@@ -1752,8 +1943,9 @@ export class Files extends Resource {
 
 ```javascript
 import { Resource } from 'harper';
+import { server } from 'harper';
 
-export class Foo extends Resource {
+class Foo extends Resource {
 	static get(target) {
 		return { ok: true };
 	}
@@ -1764,14 +1956,16 @@ server.resources.set('my-path', Foo);
 
 #### Notes
 
-- Avoid conflicting exports between the schema and the JavaScript implementation when a resource `extends` an existing table.
+- Do not create conflicting exports between a schema definition and a JavaScript `Resource` implementation for the same table.
 - Parameterized routes appear in the generated OpenAPI document as templated paths (e.g. `/widget/{id}/action/{action}`) and in MCP `resources/templates/list` as `{param}` URI templates.
-- When bundling for SSR with a tool like Vite, keep `harper` external so it resolves to the runtime: `ssr: { external: ['harper'] }`.
-- For components in their own directory, run `npm link harper` to ensure typings match the running installation.
+- When bundling for SSR with a tool like Vite, keep `harper` external so it resolves to the runtime: e.g. `ssr: { external: ['harper'] }` in `vite.config`.
+- For components in their own directory, run `npm link harper` to ensure typings match the running installation. All installed components have `harper` automatically linked.
 
 ### 3.2 Extending Tables
 
 Instructions for the agent to follow when adding custom logic to automatically generated table resources in Harper.
+
+**Instead of:** Middleware and controllers wrapped around CRUD routes. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
@@ -1869,13 +2063,15 @@ export class MyTable extends tables.MyTable {
 
 Instructions for the agent to follow when interacting with Harper tables programmatically using the `tables` object.
 
+**Instead of:** ORM and query-builder clients (Prisma, Drizzle, Knex). Use this rule rather than adding that service. See `harper-architecture`.
+
 #### When to Use
 
-Apply this rule when writing server-side Harper component code that reads from or writes to tables using the programmatic API — for example, in HTTP handlers, background jobs, timers, or SSR entry points. Use it whenever you need to construct queries with `conditions`, `sort`, `select`, pagination, or transactions outside of the REST layer.
+Apply this rule when writing server-side Harper code that reads, writes, queries, or transacts against tables directly — for example, in resource handlers, background jobs, timers, or SSR entry points. Use it whenever you need to construct a query with `conditions`, `sort`, `select`, `limit`, or `offset`, or when you need explicit transaction control via `transaction()`.
 
 #### How It Works
 
-1. **Import `tables` (and other APIs) from `harper`**: Access every table defined in `schema.graphql` as a property of `tables`. Each property is the table class implementing the Resource API.
+1. **Import `tables` from `harper`**: Access tables defined in `schema.graphql` as properties of the `tables` object. Each property is the table class implementing the Resource API.
 
    ```javascript
    import { tables, transaction } from 'harper';
@@ -1883,15 +2079,13 @@ Apply this rule when writing server-side Harper component code that reads from o
    // same as: databases.data.Product
    ```
 
-   For components in their own directory, run:
+   For standalone components, link the package first:
 
    ```bash
    npm link harper
    ```
 
-   All installed components have `harper` automatically linked.
-
-2. **Define your schema with `@table`**: Every type you want to access via `tables` must carry the `@table` directive. Mark queryable fields with `@indexed`.
+2. **Define your schema with `@table`**: Every type you want to access via `tables` must be declared with `@table` in `schema.graphql`. Mark attributes you intend to sort or filter on efficiently with `@indexed`.
 
    ```graphql
    type Product @table {
@@ -1901,7 +2095,15 @@ Apply this rule when writing server-side Harper component code that reads from o
    }
    ```
 
-3. **Query records using `search(`**: Pass a Query object to `search()`. The query is an async iterable.
+3. **Use CRUD methods on the table class**: Call `create`, `patch`, `get`, `put`, and `update` directly on the table class.
+
+   ```javascript
+   const created = await Product.create({ name: 'Shirt', price: 9.5 });
+   await Product.patch(created.id, { price: Math.round(created.price * 0.8 * 100) / 100 });
+   const record = await Product.get(created.id);
+   ```
+
+4. **Query with `search(`**: Pass a Query object to `Product.search(query)`. The method returns an async iterable. If order doesn't matter, omit `sort` entirely and `search({})` will iterate without an index requirement.
 
    ```javascript
    const query = {
@@ -1912,77 +2114,140 @@ Apply this rule when writing server-side Harper component code that reads from o
    }
    ```
 
-4. **Build `conditions`**: Each condition object supports the following properties:
+5. **Build `conditions`**: Each entry in the `conditions` array is a condition object. Compose nested and top-level conditions using the properties below.
 
-   | Property     | Description                                                                                                                                              |
-   | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `attribute`  | Property name, or array for chained/joined properties (e.g. `['brand', 'name']`)                                                                         |
-   | `value`      | The value to match                                                                                                                                       |
-   | `comparator` | `equals` (default), `greater_than`, `greater_than_equal`, `less_than`, `less_than_equal`, `starts_with`, `contains`, `ends_with`, `between`, `not_equal` |
-   | `conditions` | Nested conditions array                                                                                                                                  |
-   | `operator`   | `and` (default) or `or` for the nested `conditions`                                                                                                      |
+   | Property                   | Description                                                                                                                                                                                                                                                                                                         |
+   | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `attribute`                | Property name, or array for chained/joined properties (e.g. `['brand', 'name']`)                                                                                                                                                                                                                                    |
+   | `value`                    | The value to match                                                                                                                                                                                                                                                                                                  |
+   | `comparator`               | `equals` (default), `greater_than`, `greater_than_equal`, `less_than`, `less_than_equal`, `starts_with`, `contains`, `ends_with`, `between`, `not_equal`, or a full-text comparator (`matches`, `matches_all`, `matches_phrase`, `matches_prefix`, `matches_fuzzy`, `matches_fuzzy_prefix`, and their `not_` forms) |
+   | `conditions`               | Nested conditions array; with `attribute`, conditions on the related table one related record must meet                                                                                                                                                                                                             |
+   | `operator`                 | `and` (default) or `or` for the nested `conditions`                                                                                                                                                                                                                                                                 |
+   | `fields`                   | Full-text source fields to search                                                                                                                                                                                                                                                                                   |
+   | `boost`                    | Optional full-text score multiplier (`number`, default `1`)                                                                                                                                                                                                                                                         |
+   | `should`                   | Optional nonempty array of additional scoring clauses                                                                                                                                                                                                                                                               |
+   | `fuzzyDistance`            | Integer edit distance for a fuzzy condition                                                                                                                                                                                                                                                                         |
+   | `fuzzyTranspositions`      | Boolean controlling whether adjacent transpositions count as one edit                                                                                                                                                                                                                                               |
+   | `includeHighlights`        | Include configured full-text highlights                                                                                                                                                                                                                                                                             |
+   | `maxIndexLagMilliseconds`  | Maximum accepted full-text index lag                                                                                                                                                                                                                                                                                |
+   | `waitForIndexMilliseconds` | Time to wait for acceptable full-text coverage                                                                                                                                                                                                                                                                      |
 
-5. **Apply `select` to shape results**: Pass an array of property names, a string for a single property, or nested objects for relationships.
-
-   ```javascript
-   // Flat select
-   Product.search({ select: ['name', 'price'] });
-
-   // Nested relationship select
-   Book.get({ id: 42, select: ['id', 'title', { name: 'author', select: ['name'] }] });
-   ```
-
-   Special `select` values: `$id`, `$updatedtime`, `$distance`.
-
-6. **Apply `sort`**: Harper uses an index to provide sort order.
-
-   | Property     | Description                                                |
-   | ------------ | ---------------------------------------------------------- |
-   | `attribute`  | Property name (or array for chained relationship property) |
-   | `descending` | Sort descending if `true` (default: `false`)               |
-   | `next`       | Secondary sort to resolve ties (same structure)            |
-   - If the sort `attribute` is `@indexed`, no condition is required.
-   - If the sort `attribute` is not indexed, at least one entry in `conditions` (on **any** attribute) is required.
-   - Sorting by a non-indexed attribute with zero conditions raises:
-     > `HdbError: <attribute> is not indexed and not combined with any other conditions`
-   - The bare `@primaryKey` is treated as not indexed for sort purposes. To iterate in primary-key order, add an open-ended condition:
-
-     ```javascript
-     Product.search({
-     	conditions: [{ attribute: 'id', comparator: 'greater_than', value: '' }],
-     	sort: { attribute: 'id' },
-     });
-     ```
-
-   - Pass `allowFullScan: true` to permit an unconditional ordered scan, or omit `sort` entirely to iterate without an index requirement.
-
-7. **Paginate with `limit` and `offset`**:
+   Nested conditions example:
 
    ```javascript
-   Product.search({ conditions: [...], limit: 20, offset: 40 });
+   Product.search({
+   	conditions: [
+   		{ attribute: 'price', comparator: 'less_than', value: 100 },
+   		{
+   			operator: 'or',
+   			conditions: [
+   				{ attribute: 'rating', comparator: 'greater_than', value: 4 },
+   				{ attribute: 'featured', value: true },
+   			],
+   		},
+   	],
+   });
    ```
 
-8. **Debug with `explain` and `enforceExecutionOrder`**:
-   - `explain: true` — returns conditions reordered as Harper will execute them.
-   - `enforceExecutionOrder: true` — forces conditions to execute in the order supplied, disabling Harper's automatic re-ordering.
-
-9. **Use `addTo` for concurrent-safe increments**: `addTo(property, value)` uses CRDT incrementation, safe across threads and nodes.
+   Chained attribute reference (relationship traversal):
 
    ```javascript
-   static async post(target, data) {
-     const record = await this.update(target.id);
-     record.addTo('quantity', -1);
-   }
+   Product.search({ conditions: [{ attribute: ['brand', 'name'], value: 'Harper' }] });
    ```
 
-10. **Wrap background work in `transaction()`**: Harper auto-starts transactions for HTTP handlers. Use `transaction()` explicitly for timers, background jobs, or any code outside a natural transaction context.
+6. **Apply `select`**: Specify which properties to return. Use an array of names, a nested object for related records, or a string for a single property.
+
+   ```javascript
+   // Partial related record
+   const book = await Book.get({
+   	id: 42,
+   	select: ['id', 'title', { name: 'author', select: ['name'] }],
+   });
+
+   // Nested relationships
+   select: [
+   	'id',
+   	'name',
+   	{ name: 'segments', select: ['id', 'name', { name: 'client', select: ['id', 'name'] }] },
+   ];
+   ```
+
+   Special `select` properties: `$id`, `$updatedtime`, `$distance`, `$score`, `$highlights`.
+
+7. **Apply `sort`**: Provide a sort object with `attribute`, optional `descending`, and optional `next` for tie-breaking. The sort `attribute` must be `@indexed`, or at least one `conditions` entry must be present — otherwise Harper throws:
+
+   > `HdbError: <attribute> is not indexed and not combined with any other conditions`
+
+   To iterate a whole table in primary-key order, add an open-ended condition:
+
+   ```javascript
+   Product.search({
+   	conditions: [{ attribute: 'id', comparator: 'greater_than', value: '' }],
+   	sort: { attribute: 'id' },
+   });
+   ```
+
+   | Property     | Description                                              |
+   | ------------ | -------------------------------------------------------- |
+   | `attribute`  | Property name or array for chained relationship property |
+   | `descending` | Sort descending if `true` (default: `false`)             |
+   | `next`       | Secondary sort to resolve ties (same structure)          |
+
+8. **Paginate with `limit` and `offset`**: Set `limit` to cap the number of returned records and `offset` to skip records for pagination.
+
+   ```javascript
+   Product.search({
+   	conditions: [{ attribute: 'price', comparator: 'less_than', value: 100 }],
+   	limit: 20,
+   	offset: 40,
+   });
+   ```
+
+9. **Debug with `explain`**: Set `explain: true` on the query to return conditions reordered as Harper will execute them.
+
+   ```javascript
+   Product.search({ conditions: [...], explain: true });
+   ```
+
+10. **Control execution order with `enforceExecutionOrder`**: Set `enforceExecutionOrder: true` to force conditions to execute in the order supplied, disabling Harper's automatic re-ordering optimization.
 
     ```javascript
-    await transaction(async (txn) => {
-    	for (let item of data) {
-    		await MyTable.put(item, txn);
-    	}
-    });
+    Product.search({ conditions: [...], enforceExecutionOrder: true });
+    ```
+
+11. **Use `addTo` for concurrent-safe numeric updates**: Call `addTo` on a mutable Resource instance to increment or decrement a property using CRDT incrementation — safe across threads and nodes.
+
+    ```javascript
+    const record = await Product.update(32);
+    record.addTo('quantity', -1); // decrement safely across nodes
+    ```
+
+12. **Wrap background work in `transaction()`**: Use `transaction()` explicitly when code runs outside a natural transaction context (timers, background jobs). Always `await` the call and `catch` errors. Guard against overlapping runs.
+
+    ```javascript
+    import { isMainThread } from 'node:worker_threads';
+    import { tables, transaction } from 'harper';
+    const { MyTable } = tables;
+
+    if (isMainThread) {
+    	let running = false;
+    	setInterval(async () => {
+    		if (running) return;
+    		running = true;
+    		try {
+    			let data = await (await fetch('https://example.com/data')).json();
+    			await transaction(async (txn) => {
+    				for (let item of data) {
+    					await MyTable.put(item, txn);
+    				}
+    			});
+    		} catch (error) {
+    			logger.error('hourly import failed', error);
+    		} finally {
+    			running = false;
+    		}
+    	}, 3600000);
+    }
     ```
 
     The `txn` object exposes:
@@ -1994,11 +2259,9 @@ Apply this rule when writing server-side Harper component code that reads from o
     | `resetReadSnapshot()` | `() => void`    | Resets the read snapshot to the latest committed state |
     | `timestamp`           | `number`        | Timestamp associated with the current transaction      |
 
-    On normal callback completion the transaction commits automatically. If the callback throws, the transaction is aborted.
+13. **Understand atomicity boundaries**: Transactions span a single database. All tables within the same database share one transactional context — reads return a consistent snapshot and writes are committed atomically. Tables in different databases each get their own transaction with no cross-database atomicity guarantee.
 
-11. **Understand atomicity**: Transactions span a single database. All tables within the same database share one transactional context — reads return a consistent snapshot and writes across multiple tables commit atomically. Cross-database operations get separate transactions with no cross-database atomicity guarantee.
-
-12. **Keep `harper` external when bundling for SSR**: In `vite.config`, mark `harper` as external so it resolves to the runtime rather than being bundled.
+14. **Keep `harper` external when bundling for SSR**: In `vite.config`, mark `harper` as external so it resolves to the runtime rather than being bundled.
 
     ```javascript
     // vite.config
@@ -2009,81 +2272,55 @@ Apply this rule when writing server-side Harper component code that reads from o
 
 #### Examples
 
-**Full CRUD flow:**
+##### Relationship group — one related record must meet all conditions
 
 ```javascript
-import { tables } from 'harper';
-const { Product } = tables;
-
-// Create
-const created = await Product.create({ name: 'Shirt', price: 9.5 });
-
-// Patch
-await Product.patch(created.id, { price: Math.round(created.price * 0.8 * 100) / 100 });
-
-// Get by primary key
-const record = await Product.get(created.id);
-
-// Search with conditions
-for await (const record of Product.search({
-	conditions: [{ attribute: 'price', comparator: 'less_than', value: 8.0 }],
+const brands = [];
+for await (const brand of Brand.search({
+	conditions: [
+		{
+			attribute: 'products',
+			conditions: [
+				{ attribute: 'name', value: 'Keyboard' },
+				{ attribute: 'price', comparator: 'greater_than_equal', value: 30 },
+			],
+		},
+	],
+	select: ['id', 'name', { name: 'products', select: ['name', 'price'] }],
 })) {
-	// process record
+	brands.push(brand);
 }
 ```
 
-**Nested conditions with `or`:**
+##### Nested select with constraints (sort, limit, offset on related records)
 
 ```javascript
-Product.search({
-	conditions: [
-		{ attribute: 'price', comparator: 'less_than', value: 100 },
+const brand = await Brand.get({
+	id: 42,
+	select: [
+		'id',
 		{
-			operator: 'or',
-			conditions: [
-				{ attribute: 'rating', comparator: 'greater_than', value: 4 },
-				{ attribute: 'featured', value: true },
-			],
+			name: 'products',
+			conditions: [{ attribute: 'price', comparator: 'greater_than_equal', value: 30 }],
+			sort: { attribute: 'price' },
+			offset: 0,
+			limit: 1,
+			select: ['id', 'price'],
 		},
 	],
 });
 ```
 
-**Chained attribute reference (join):**
+##### CRDT increment with `addTo`
 
 ```javascript
-Product.search({ conditions: [{ attribute: ['brand', 'name'], value: 'Harper' }] });
-```
-
-**Background job with `transaction()`:**
-
-```javascript
-import { isMainThread } from 'node:worker_threads';
-import { tables, transaction } from 'harper';
-const { MyTable } = tables;
-
-if (isMainThread) {
-	let running = false;
-	setInterval(async () => {
-		if (running) return;
-		running = true;
-		try {
-			let data = await (await fetch('https://example.com/data')).json();
-			await transaction(async (txn) => {
-				for (let item of data) {
-					await MyTable.put(item, txn);
-				}
-			});
-		} catch (error) {
-			logger.error('hourly import failed', error);
-		} finally {
-			running = false;
-		}
-	}, 3600000);
+static async post(target, data) {
+  const record = await this.update(target.id);
+  record.addTo('quantity', -1); // decrement safely across nodes
 }
 ```
 
-**SSR with Harper data:**
+##### SSR entry point reading from `tables`
 
 ```typescript
 import { tables } from 'harper';
@@ -2096,16 +2333,18 @@ export async function render(url: string): Promise<string> {
 
 #### Notes
 
-- `tables` and `databases` calls run in a trusted server-side context and do **not** automatically apply the target table's role permissions.
-- Programmatic `update`, `patch`, and `delete` calls operate directly on stored data. Scope destructive operations with specific `conditions`, validate the affected set before writing, and gate them behind authorization controls.
-- If `transaction()` is called with a context that already has an active transaction, it reuses that transaction — making it safe to call defensively.
-- Always `await` the `transaction()` call and `catch` errors when outside a request context; an unawaited call means a failed write is never observed.
-- Guard against timer overlap: if a job can outlast its interval, use a `running` flag to skip a tick rather than opening two transactions over the same rows.
-- CommonJS is also supported: `const { tables, Resource } = require('harper');`
+- Calls through `tables` and `databases` run in a trusted server-side context and do not automatically apply the target table's role permissions. To enforce authorization, set `checkPermission: true` on the query and pass the authenticated `context` as the second argument to `search()` or `get()`. Harper then authorizes the read using `context.user`, including table, selected-property, and full-text source-field permissions.
+- Programmatic `update`, `patch`, and `delete` operate on live data. Scope destructive operations with specific `conditions`, validate the affected set before writing, and gate them behind authorization controls.
+- Sorting by bare `@primaryKey` alone (no conditions) triggers `HdbError: <attribute> is not indexed and not combined with any other conditions` because the primary key uses its own primary store rather than a secondary index. Add an open-ended range condition or pass `allowFullScan: true`.
+- If `transaction()` is called with a context that already has an active transaction, it reuses that transaction and executes the callback immediately — making it safe to call defensively.
+- Use `npm link harper` for components in their own directory to ensure typings match the running installation. All installed components have `harper` automatically linked.
+- In `vite.config`, set `ssr: { external: ['harper'] }` to prevent bundling the `harper` package and ensure it resolves to the live runtime.
 
 ### 3.4 TypeScript Type Stripping in Harper
 
 Instructions for the agent to run `.ts` files directly in Harper without a build step using Node.js's built-in type stripping.
+
+**Instead of:** `tsc` or `ts-node` build steps for server code. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
@@ -2160,6 +2399,8 @@ jsResource:
 ### 3.5 Caching External Data Sources in Harper
 
 Instructions for the agent to implement integrated data caching from external sources using Harper's cache table directives and `sourcedFrom` API.
+
+**Instead of:** Redis or Memcached cache-aside layers. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
@@ -2320,25 +2561,26 @@ await fetch('http://localhost:9926/JokeCache/1', {
 
 ### 4.1 Deploying to Harper Fabric
 
-Instructions for the agent to follow when deploying a Harper application to a Harper Fabric cluster, or any remote Harper instance, with the `harper` CLI, and when checking, staging, or going back to a release.
+Instructions for the agent to deploy a Harper application to Harper Fabric using the CLI, verify certification, and roll back using a previous release's `deployment_id`.
+
+**Instead of:** Docker Compose stacks; deploying several services separately. Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
-Apply this rule when deploying to a remote cluster, choosing how it restarts, reading a deploy's `certification`, staging a release to make live later, or rolling back to a previous release. To deploy from CI with no stored credential, see [deploying-from-ci.md](deploying-from-ci.md). To set up the cluster first, see [creating-a-fabric-account-and-cluster.md](creating-a-fabric-account-and-cluster.md).
+Apply this rule when deploying a Harper application to a remote Harper Fabric cluster, checking that a rolling deploy was certified on every node, or rolling back to a previous release by activating a stored `deployment_id`. Also apply it when provisioning credentials for private-source deploys.
 
 #### How It Works
 
-1. **Log in to the cluster once**: Pass the cluster's **Application URL**, from its **Config → Overview** page, to `harper login`. The CLI stores the token, so later commands don't repeat credentials. If the current directory already has a `.env` file that sets no target, it also appends `HARPER_CLI_TARGET` to it.
+1. **Authenticate against the cluster**: Run `harper login` once, pointing at the cluster's Application URL (found on **Config → Overview**). The CLI stores the token and sets the URL as the default target. If the current directory has a `.env` file, and neither that file nor your environment sets `HARPER_CLI_TARGET` or `CLI_TARGET`, login appends `HARPER_CLI_TARGET` to it.
 
    ```bash
    harper login <Application URL>
    # Provide cluster username and password when prompted
    ```
 
-   - For CI/CD on GitHub Actions, use workload identity (OIDC) instead, so the pipeline stores no Harper credential. From v5.4.0, `harper deploy setup=true provider=github-actions` sets it up in one command: see [deploying-from-ci.md](deploying-from-ci.md). Elsewhere, give the pipeline a refresh token from `harper login --for-ci` rather than a password.
-   - For a one-off command, `auth_username=` and `auth_password=` also work, and take precedence over environment variables and saved login tokens. Don't use them in production.
+   For CI/CD pipelines, use workload identity (OIDC) or a refresh token from `harper login --for-ci` instead of a password. See [deploying-from-ci.md](deploying-from-ci.md) for a complete GitHub Actions workflow. For a one-off command, `auth_username=` and `auth_password=` are also available as dedicated parameters (not recommended for production); they take precedence over environment variables and saved login tokens.
 
-2. **Deploy with a restart**: Run `harper deploy`, with `restart=true` or `restart=rolling` so the release is certified before it serves (step 3).
+2. **Deploy the application**: Run `harper deploy` with the required parameters. A bare `target` host defaults to `https://<host>:9925`. Use `restart=rolling` for a staggered, zero-downtime restart across the cluster. Pass `replicated=false` to deploy to the called node only.
 
    ```bash
    harper deploy \
@@ -2349,54 +2591,95 @@ Apply this rule when deploying to a remote cluster, choosing how it restarts, re
      replicated=true
    ```
 
-   - On Harper Pro and Fabric, a deploy goes to every node in the cluster unless you pass `replicated=false`. Harper core on its own does not replicate.
-   - `project` defaults to the current directory's name for a directory deploy, or is derived from the package for a package deploy.
-   - A bare `target` host defaults to `https://<host>:9925`.
-   - Pass `json=true` to print the result as JSON instead of YAML.
-   - Every result carries a `deployment_id`, staged or not. It names this release when you go back to it later (step 4).
-
-3. **Choose the restart, and read `certification`**: `restart=true` restarts Harper after deploying. On a cluster, use `restart=rolling`, the staggered, zero-downtime restart: the command exits `0` once the node you called has taken the release and started the rolling restart's job, and returns its `restartJobId`.
-
-   Both certify the release in a canary worker before rolling it out. The canary replaces worker 0 and loads every component, but is held out of traffic until it reports whether the deployed component loaded. Until then, the workers already running keep serving the previous release. A deploy that succeeds, and is not staged, reports the result in `certification`:
-
-   | `certification` | Meaning                                                                                                                                                                                             |
-   | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `certified`     | The canary loaded the release, and the rollout went on.                                                                                                                                             |
-   | `uncertified`   | The rollout went on unchecked: the component ran nothing as it loaded (`loadComponent: dev-only`, an absent `if-installed` component, or safe mode), or no worker was replaced.                     |
-   | `unavailable`   | The deploy restarted unchecked: no worker on this node loads the component, its `isolated` setting changed, it was already live, or it was deployed from a local directory (`package: file:<dir>`). |
-   | `not-requested` | The deploy did not restart.                                                                                                                                                                         |
-   - **A rejected release fails the deploy.** If the canary throws while loading the component, exits, or doesn't report within a minute, the deploy fails with `400`. The release it replaced is made live again, and nothing is replicated to other nodes. The error's `certification` is an object whose `status` is `rejected`, or `interrupted` for a restart that stopped before the canary decided.
-   - **A release with nothing to go back to fails closed.** A rejected first deploy, or one whose previous release was not kept, stays on disk, but no worker on that node loads it, even after Harper restarts. `get_status` reports the component as failed. Deploy a fix, or once the cause is fixed, activate the same `deployment_id` again with `restart`.
-   - **A rolling deploy exits before every node has taken the release.** The other nodes stage it, and the job activates it on each in turn, each with a canary of its own. A node that rejects it keeps the previous release, or fails closed if it had none. Nothing is rolled back on the others, and the job fails naming each node that did not activate it. The deployment record reports `success` while the job runs and after it fails, so poll the job instead: `harper get_job id=<restartJobId>` ends `COMPLETE`, or `ERROR` with a `message` listing each node's outcome under `activated`.
-   - **Poll the node that received the deploy.** A job is recorded only on the node that ran it, so any other node answers `get_job` with an empty array. A role with an `operations` allowlist, or a token with an `operations` scope, must list `get_job` to poll it.
-   - Another deploy or `drop_component` of the component on that node is refused with `409` until the rollout has finished.
-   - A node running a version before v5.4.0 activates the release without a canary.
-
-4. **Go back to a previous release by its `deployment_id`**: When a deploy replaces the live release, Harper keeps the replaced one under the `deployment_id` that deployed it. Activating that id puts back the exact installed release with no fetch, rebuild, or reinstall, where deploying an older commit installs it again from source. Find the id with `list_deployments`, then deploy it. On a cluster, restart with `rolling` and poll its job (step 3):
+   For a rolling restart:
 
    ```bash
-   harper list_deployments project=my-app status=success
-   harper deploy project=my-app deployment_id=<id> restart=rolling
+   harper deploy \
+     project=<name> \
+     package=<package> \
+     target=<remote> \
+     restart=rolling \
+     replicated=true
    ```
+
+   Key parameters:
+
+   | Parameter             | Description                                                                        |
+   | --------------------- | ---------------------------------------------------------------------------------- |
+   | `package=<reference>` | npm, GitHub, or tarball reference. Omit to deploy current directory.               |
+   | `target=<url>`        | Remote Harper instance URL. Bare host defaults to `https://<host>:9925`.           |
+   | `wait=false`          | With `restart=rolling`, exit after the called node takes the release.              |
+   | `wait_timeout=<ms>`   | With `restart=rolling`, maximum wait time per node. Default: ten minutes per node. |
+   | `json=true`           | Print output as JSON instead of YAML.                                              |
+
+3. **Choose a package source**: The `package` field accepts any valid npm dependency value.
+
+   | Source             | Example                                                                                       |
+   | ------------------ | --------------------------------------------------------------------------------------------- |
+   | npm package        | `package="@harperdb/status-check"`                                                            |
+   | GitHub (public)    | `package="HarperFast/status-check"` or `package="https://github.com/HarperFast/status-check"` |
+   | Private repo (SSH) | `package="git+ssh://git@github.com:HarperDB/secret-app.git"`                                  |
+   | Tarball            | `package="https://example.com/application.tar.gz"`                                            |
+
+   For git tags, use the `semver` directive: `HarperFast/application-template#semver:v1.0.0`. For an SSH-based private repo, register the key with `add_ssh_key` first.
+
+4. **Provision credentials for private repositories**: Run `harper deploy setup=true` once per component and source. (With `provider=github-actions`, it sets up GitHub Actions OIDC deploys instead.) This requires `super_user` privileges — run it with an administrative credential rather than the CI identity it provisions for.
+
+   ```bash
+   harper deploy setup=true
+   ```
+
+   The setup flow:
+   - Fetches the cluster's public key with `get_secrets_public_key`.
+   - Encrypts the token locally into an `enc:v1:` envelope.
+   - Stores only the ciphertext with `set_secret` in the component-scoped tier.
+   - Grants the component permission to resolve it with `grant_secret`.
+
+   Use a **fine-grained** personal access token scoped to **Contents: Read-only** on the single repository. Avoid broader tokens: the GitHub CLI session token typically carries `read:org`, `gist`, `workflow`, and `repo` scopes across your whole account. The stored token is durable and replayed on every cold deploy and rollback.
+
+5. **Deploy by reference for a reproducible source**: `by_ref=true` sends a pinned git reference instead of uploading the working directory, and the cluster fetches and builds that exact commit. It resolves the repository's `origin` remote and the current commit, then deploys `package=git+https://github.com/<owner>/<repo>.git#<full commit SHA>`.
+
+   ```bash
+   harper deploy by_ref=true restart=true replicated=true
+   ```
+
+   Deploy a specific tag or commit with `ref`:
+
+   ```bash
+   harper deploy ref=v1.2.0 restart=true replicated=true
+   harper deploy ref=9f8c2a1 restart=true replicated=true
+   ```
+
+   | Parameter          | Description                                                              |
+   | ------------------ | ------------------------------------------------------------------------ |
+   | `ref=<committish>` | Branch, tag, or commit SHA to deploy. Resolved to SHA. Implies `by_ref`. |
+
+   Tags and branches are resolved to a full commit SHA before the deploy is sent. A `ref` that cannot be resolved stops the deploy — run `git fetch` and retry, or pass a full commit SHA. A full commit SHA is accepted directly with no resolution. Only `refs/tags/*` and `refs/heads/*` are accepted as qualified ref namespaces; a ref like `refs/pull/123/head` is rejected up front.
+   - On a GitHub Actions `pull_request` run, `by_ref` deploys the pull request's head commit. If the event payload isn't readable, the deploy stops; pass the commit explicitly:
+
+     ```bash
+     harper deploy ref=${{ github.event.pull_request.head.sha }} restart=true replicated=true
+     ```
+
+   - For a private repository, pass `credential=true`. Provision the credential first with `harper deploy setup=true`:
+
+     ```bash
+     harper deploy by_ref=true credential=true restart=true replicated=true
+     ```
+
+6. **Activate a staged build**: Make a staged build live using its `deployment_id`. Pass `restart` here, not on the stage step. Takes no `package`, `payload`, `credentials`, install options, or `urlPath`/`host` — those are rejected rather than ignored, because the staged build already decided them.
 
    ```json
    {
    	"operation": "deploy_component",
    	"project": "my-app",
-   	"deployment_id": "<id of the deployment you want back>",
-   	"restart": "rolling"
+   	"deployment_id": "a3f8c2d1-..."
    }
    ```
 
-   - `list_deployments` returns records newest first. Filter by `project` and `status`; omit `limit` to return every matching record. A deploy in progress reads `pending`, or `loading`, until its `completed_at` is set.
-   - The newest `success` is not necessarily the release every node is serving: a rolling deploy's record says `success` before the other nodes have taken the release, and keeps saying it if one rejects it.
-   - Redeploy an older commit by `ref` (step 7) only when the release is no longer kept.
-   - The activation restores the root config entry that deployment published. The release it replaces is kept in turn, so you can go forward again the same way.
-   - Kept releases and staged builds count against `deployment.stagingRetention.maxCount` (default `5`). Each kept release is a full installed copy of the component, `node_modules` included, so budget disk for it. `0` keeps no replaced release.
-   - A release made live before v5.3.0, or deployed from a `file:` directory, is not kept.
-   - Each node answers for itself. A node that never had the release, or no longer keeps it, answers `404`, which `deploy_component` reports as a failed peer. `409` means the build is there but can't be activated.
+   - `404` means the id never existed on that node, was pruned, or the release was replaced and not kept. A `409` means the build exists but cannot be activated (e.g., belongs to another component, or files changed after staging).
 
-5. **Stage a release to make live later**: `activate=false` (`activate: false` in the operation) builds and installs the release on each node without making it live, so the slow, fallible part happens when you choose and the cut-over is quick. The result's `deployment_id` names the staged build:
+7. **Stage a build for later activation**: Pass `activate=false` (`activate: false` in the operation) to build and install without making the release live. `activate: false` cannot be combined with `restart`.
 
    ```json
    {
@@ -2407,6 +2690,8 @@ Apply this rule when deploying to a remote cluster, choosing how it restarts, re
    }
    ```
 
+   The response names the artifact waiting to be activated:
+
    ```json
    {
    	"deployment_id": "a3f8c2d1-...",
@@ -2414,210 +2699,216 @@ Apply this rule when deploying to a remote cluster, choosing how it restarts, re
    }
    ```
 
-   Make it live by deploying that `deployment_id`, as in step 4. Nothing changes until then, and `get_deployment` reports it as `staged`.
-   - Pass `restart` on the activation, not the stage: `restart` is rejected alongside `activate: false`.
-   - The activation takes no `package`, `payload`, `credentials`, install options, or `urlPath`/`host`. They are rejected, because the staged build already decided them.
-   - Activating the release that is already live succeeds without a swap, so if an activation fails partway (a peer was unreachable, or the root config entry wasn't written), retry the same `deployment_id`. A node that already switched answers success, one still holding the build switches now, and one that holds neither answers `404`; the retry also finishes what the failed attempt left half done. With `restart`, a node where the release is already live still restarts every worker, isolated applications' included. Without it, the node marks the component as needing a restart.
-   - A staged build outlives later deploys: stage v2, deploy v3, and activating v2's id returns the component to v2.
-   - `file:` directory sources cannot be staged.
-   - Upgrade every node before staging. A node before v5.3.0 doesn't recognize `activate: false`, and serves the release immediately. A peer that doesn't confirm staging fails the operation with the node names.
+   The response includes a `deployment_id` naming the staged artifact. Staged builds and replaced releases together count against `deployment.stagingRetention.maxCount` (default `5`). Each kept release is a full installed copy of the component, `node_modules` included. The oldest are removed at the start of that component's next deploy and at startup.
+   - `file:` directory sources cannot be staged with `activate=false` and are not kept as rollback targets.
 
-6. **Choose a package source**: The `package` field accepts any valid npm dependency value:
-
-   | Source                  | `package` value                                                                               |
-   | ----------------------- | --------------------------------------------------------------------------------------------- |
-   | Current local directory | Omit `package`                                                                                |
-   | npm package             | `package="@harperdb/status-check"`                                                            |
-   | GitHub (public)         | `package="HarperFast/status-check"` or `package="https://github.com/HarperFast/status-check"` |
-   | Private repo (SSH)      | `package="git+ssh://git@github.com:HarperDB/secret-app.git"`                                  |
-   | Tarball                 | `package="https://example.com/application.tar.gz"`                                            |
-
-   For git tags, use the `semver` directive: `HarperFast/application-template#semver:v1.0.0`. For an SSH-based private repo, register the key with `add_ssh_key` first.
-
-7. **Deploy by reference for a reproducible source**: `by_ref=true` sends a pinned git reference instead of uploading the working directory, and the cluster fetches and builds that exact commit. It resolves the repository's `origin` remote and the current commit, then deploys `package=git+https://github.com/<owner>/<repo>.git#<full commit SHA>`. Pass `ref` to deploy a specific tag or commit instead of `HEAD`; it implies `by_ref`.
+8. **Roll back to a previous release**: When a deploy replaces the live release, Harper keeps the replaced one under its `deployment_id`. Use `list_deployments` to find the id, then activate it with no rebuild or reinstall.
 
    ```bash
-   harper deploy by_ref=true restart=true replicated=true
-   harper deploy ref=v1.2.0 restart=true replicated=true
-   harper deploy ref=9f8c2a1 restart=true replicated=true
+   harper deploy project=<name> deployment_id=<id> restart=true
    ```
 
-   - A `ref` is resolved to a full commit SHA before the deploy is sent, from the local checkout or the remote. A full commit SHA is accepted directly. If a `ref` can't be resolved, the deploy stops: run `git fetch` and retry, or pass a full SHA.
-   - Any other `ref` must name something a clone can fetch: `refs/heads/*` or `refs/tags/*`, or a bare branch or tag name. A qualified ref outside those, such as `refs/pull/123/head`, is rejected up front.
-   - Commit and push first: the cluster clones from the remote. `by_ref` warns when the working tree is dirty, and when the commit isn't on any remote branch. The second check is skipped under GitHub Actions.
-   - On a GitHub Actions `pull_request` run, `by_ref` deploys the pull request's head commit. If the event payload isn't readable, the deploy stops; pass the commit explicitly.
-   - The cluster installs and builds from source on each node, so commit your lockfile if the build must be reproducible. If the build can't run on the node, deploy the built output as a payload instead.
+   Or via the operations API:
 
-8. **Deploy a private repository by reference**: Pass `credential=true` with `by_ref=true`. The CLI attaches a `credentials` reference, and the cluster resolves the secret in memory at clone time, so no token travels in the operation body or lands on disk.
-
-   ```bash
-   harper deploy by_ref=true credential=true restart=true replicated=true
+   ```json
+   {
+   	"operation": "deploy_component",
+   	"project": "my-app",
+   	"deployment_id": "<id of the deployment you want back>",
+   	"restart": true
+   }
    ```
 
-   Provision that credential once per component and source with `harper deploy setup=true`. (With `provider=github-actions`, it sets up GitHub Actions deploys instead: see [deploying-from-ci.md](deploying-from-ci.md).) It is interactive, and its operations require **super_user**, so run it with an administrative credential, not the CI identity it provisions for. It:
-   1. Fetches the cluster's public key with `get_secrets_public_key`.
-   2. Encrypts the token locally into an `enc:v1:` envelope, so the plaintext never leaves your machine.
-   3. Stores only the ciphertext with `set_secret`, scoped to the component, never in the global `processEnv` tier.
-   4. Grants the component permission to resolve it with `grant_secret`.
-   5. Prints the `credentials` reference for the deploy to use.
+9. **Check certification after a rolling deploy**: A deploy with `"restart": "rolling"` certifies the release on each node using a canary worker before rolling it out. The deploy response includes a `certification` field:
 
-   Use a **fine-grained** personal access token with **Contents: Read-only** on that one repository. Avoid the `gh` CLI's session token: it typically carries `repo`, `read:org`, `gist`, and `workflow` scopes across your whole account. The sealed token is durable, and later deploys reuse it.
+   | `certification` | Meaning                                                                                                                                                                         |
+   | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `certified`     | Canary loaded the release; rollout proceeded.                                                                                                                                   |
+   | `uncertified`   | The rollout went on unchecked: the component ran nothing as it loaded (`loadComponent: dev-only`, an absent `if-installed` component, or safe mode), or no worker was replaced. |
+   | `unavailable`   | Deploy restarted unchecked (no worker loads the component, `isolated` setting changed, already live, or `package: file:<dir>` source).                                          |
+   | `not-requested` | The deploy did not restart.                                                                                                                                                     |
+   - **A rejected release fails the deploy.** If the canary throws while loading the component, exits, or doesn't report within a minute, the deploy fails with `400`. The release it replaced is made live again, and nothing is replicated to other nodes. The error carries `certification` as an object with `status` set to `rejected`, or `status: "interrupted"` for a restart that stopped before the canary decided.
+   - **A release with nothing to go back to fails closed.** A rejected first deploy, or one whose previous release was not kept, stays on disk, but no worker on that node loads it, even after Harper restarts. `get_status` reports the component as failed and says why. Deploy a fix, or activate the same `deployment_id` again with `restart` once the cause is fixed.
+   - Another deploy or `drop_component` of the component on that node is refused with `409` until the rollout has finished.
+
+10. **Check rolling deploy job status**: A `deploy_component` with `"restart": "rolling"` returns a `restartJobId`. Call `get_job` on the node that received the deploy — `system.hdb_job` is not replicated.
+
+    ```json
+    { "operation": "get_job", "id": "<restartJobId>" }
+    ```
+
+    `get_job` returns status `COMPLETE`, `IN_PROGRESS`, or `ERROR`. It answers only on the node that ran the job. For a rolling deploy, that is the node that received the deploy. A deploy-only role that polls rolling deploys must list `get_job` in its `operations` allowlist.
+
+11. **Monitor `list_deployments` correctly**: A deploy in progress reads `pending`, or `loading` once its release has started loading. A rolling deploy's record reads `rolling_out` until the job has visited every node; filter `list_deployments` without `status` and check each record's `status` is a finished value (`success`, `failed`, `staged`, or `partial`). `completed_at` alone does not indicate a finished deploy, since a `rolling_out` record already has it.
+
+    ```json
+    {
+    	"operation": "list_deployments",
+    	"project": "my-app",
+    	"limit": 20
+    }
+    ```
+
+    - The `list_deployments` response strips `payload_blob` and replaces it with `payload_blob_present`; use `get_deployment_payload` to retrieve the tarball.
 
 #### Examples
 
-**Deploy after logging in, and wait for a rolling restart:**
+##### Full rolling deploy with certification check
 
 ```bash
+# Authenticate once
 harper login https://my-cluster.harperdbcloud.com
+
+# Deploy with rolling restart
 harper deploy \
   project=my-app \
-  package="HarperFast/my-app" \
-  target=https://my-cluster.harperdbcloud.com \
+  package="HarperFast/my-app#semver:v1.0.0" \
   restart=rolling \
-  json=true > deploy.json
-# Poll the node that received the deploy until the job is COMPLETE or ERROR
-harper get_job id=<restartJobId from deploy.json> json=true
+  replicated=true
 ```
 
-**Roll back to the release a deploy replaced, node by node:**
+After the deploy responds, poll the job on the receiving node using the `restartJobId` from the deployment record:
+
+```json
+{ "operation": "get_job", "id": "<restartJobId>" }
+```
+
+Wait for `COMPLETE`. If the result is `ERROR`, the message lists each node's outcome under `activated`.
+
+##### Stage, inspect, then activate
+
+```json
+{
+	"operation": "deploy_component",
+	"project": "my-app",
+	"package": "npm:@my-org/my-app@1.2.3",
+	"activate": false
+}
+```
+
+Response:
+
+```json
+{
+	"deployment_id": "a3f8c2d1-...",
+	"message": "Staged: my-app. Deploy it with deploy_component deployment_id=a3f8c2d1-..."
+}
+```
+
+Activate in a maintenance window:
+
+```json
+{
+	"operation": "deploy_component",
+	"project": "my-app",
+	"deployment_id": "a3f8c2d1-...",
+	"restart": true
+}
+```
+
+##### Roll back to a previous release
 
 ```bash
-harper list_deployments project=my-app status=success
-harper deploy project=my-app deployment_id=<previous deployment_id> restart=rolling json=true
-# Then poll its restartJobId with get_job, as above
+# Find the deployment_id to restore
+# { "operation": "list_deployments", "project": "my-app" }
+
+harper deploy project=my-app deployment_id=<id> restart=true
 ```
 
-**Stage a release now, and make it live in a maintenance window:**
+##### Deploy by git tag (by reference)
 
 ```bash
-harper deploy project=my-app package=npm:@my-org/my-app@1.2.3 activate=false
-# Later, with the deployment_id the stage returned
-harper deploy project=my-app deployment_id=<staged deployment_id> restart=rolling
+harper deploy ref=refs/tags/v2.0.0 restart=true replicated=true
 ```
 
-**Deploy a pull request's head commit by reference in GitHub Actions:**
+Tags and branches are resolved to a full commit SHA before the deploy is sent. Commit and push first — the cluster clones from the remote and only sees pushed commits.
 
-```bash
-harper deploy ref=${{ github.event.pull_request.head.sha }} restart=true replicated=true
-```
+#### Notes
 
-**Deploy a private repository by reference:**
-
-```bash
-# Once, as super_user
-harper deploy setup=true
-
-# Every deploy
-harper deploy by_ref=true credential=true restart=true replicated=true
-```
+- `replicated=false` deploys to the node you called only. On Harper Pro and Fabric, omitting it deploys to every node.
+- `restart=rolling` cannot be combined with `activate=false`.
+- `deployment.stagingRetention.maxCount` (default `5`) caps how many staged builds and kept replaced releases a component holds together. Builds pruned before activation must be staged again.
+- A node that never had a release, or no longer keeps it, answers `404` on activation. `deploy_component` reports that as a failed peer.
+- `get_job` answers only on the node that ran the job. For a rolling deploy, that is the node that received the `harper deploy` call.
+- `enc:v1:` envelopes produced by `harper deploy setup=true` are stored scoped to the component, never in the global `processEnv` tier. The plaintext never leaves your machine.
+- `refs/tags/*` and `refs/heads/*` are the only qualified ref namespaces the cluster accepts. A ref like `refs/pull/123/head` is rejected up front even if your local checkout can resolve it.
+- See [creating-a-fabric-account-and-cluster.md](creating-a-fabric-account-and-cluster.md) for setting up the cluster before deploying.
+- See [deploying-from-ci.md](deploying-from-ci.md) for deploying from GitHub Actions with no stored credential.
 
 ### 4.2 Deploying a Harper Application from GitHub Actions with OIDC
 
-Instructions for the agent to configure and execute credential-free Harper deployments from GitHub Actions using OIDC trusted publishing, including one-command setup and complete workflow examples.
+Instructions for the agent to follow when deploying a Harper application from GitHub Actions using OIDC trusted publishing, so no Harper credential is stored in CI.
 
 #### When to Use
 
-Apply this rule when asked to deploy from CI, to set up or fix a deploy workflow (including the `.github/workflows/deploy.yaml` that create-harper projects ship), or to move a pipeline off a stored Harper credential such as `HARPER_CLI_REFRESH_TOKEN`. Use it when setting up OIDC trust for the first time, writing or debugging a deploy workflow, or revoking/rotating pipeline access.
+Apply this rule when wiring up a GitHub Actions workflow to deploy a Harper application without storing a `HARPER_CLI_REFRESH_TOKEN` or any other durable Harper credential in CI. Use it when setting up a new pipeline, rotating trust policies, or enabling PR previews in a public repository.
 
 #### How It Works
 
-##### One-Command Setup (Branch-Based Deploys)
+##### 1. One-command setup (branch-triggered deploys)
 
-1. **Run setup once** from the project checkout, signed in as a `super_user`:
+Run once from the project's checkout, signed in as a `super_user`:
 
-   ```bash
-   harper login https://my-cluster.example.com:9925
-   harper deploy setup=true provider=github-actions project=my-app
-   ```
-
-   If your workflow file is not `.github/workflows/deploy.yaml`, pass `workflow=` explicitly — otherwise the policy pins `deploy.yaml` and runs of your workflow cannot match it:
-
-   ```bash
-   harper deploy setup=true provider=github-actions project=my-app workflow=.github/workflows/deploy.yml
-   ```
-
-2. **Understand what setup does** — in order:
-   - Resolves the GitHub repository's numeric id and canonical name from the `origin` remote (or `repo=<owner>/<name>`). Pass `repository_id=<id>` when the API is unavailable (e.g., private repo without `gh`).
-   - **The workflow is checked before anything is written.** It must be able to run on `main` (`branch=`) and run a job in the `production` environment (`environment=`) with `permissions: id-token: write`; one that never could stops setup. What it can't decide is reported as not verified.
-   - Creates a role and a user named `<project>-ci-deploy` with permissions limited to `deploy_component`, `get_job`, and `registration_info`, and a trust policy named `github-actions-<project>`.
-   - Reads the policy back and compares it claim by claim with what it intended to write.
-   - Sets the repository's `HARPER_CLI_TARGET` Actions variable via `gh` if one does not already exist.
-
-3. **Handle idempotency**: setup only creates — it never updates. A role, user, or policy that already exists but differs stops setup and names what differs. To replace a policy:
-
-   ```bash
-   harper drop_oidc_trust id=github-actions-<project>
-   harper deploy setup=true provider=github-actions project=my-app
-   ```
-
-##### Manual Setup (Tag-Based or Custom Deploys)
-
-Use this path when deploying on version tags, because a branch-pinned policy cannot match a tag ref.
-
-1. **Create a deploy-only role and user**:
-
-   ```bash
-   harper add_role role=ci_deploy permission='{"operations":["deploy_component","get_job","get_deployment","registration_info"]}'
-   harper add_user username=ci-deploy role=ci_deploy active=true password="$(openssl rand -base64 32)"
-   ```
-
-   - `deploy_component` — the deploy itself.
-   - `get_job` — required for the wait step; an `operations` allowlist refuses anything not listed, so without it the wait step fails with `403`.
-   - `get_deployment` — reads the deployment record.
-   - `registration_info` — version check `harper deploy` makes before uploading.
-   - `restart_service` is not needed: Harper starts the rolling restart's job itself. The password is required to create the user but a GitHub Actions pipeline never uses it, so this command discards it.
-
-2. **Add a trust policy** pinned to `repository_id`, `workflow_path`, and `environment` (use this shape when the tag is unknown at policy-write time):
-
-   ```bash
-   harper add_oidc_trust \
-     id=my-app-release \
-     issuer=https://token.actions.githubusercontent.com \
-     audience=https://my-cluster.example.com:9925/ \
-     user=ci-deploy \
-     claims='{"repository_id":"67890","workflow_path":"my-org/my-app/.github/workflows/deploy.yml","environment":"production"}'
-   ```
-
-   Key claim rules:
-   - `repository_id` is immutable — survives renames. Look it up with `gh api repos/my-org/my-app --jq .id`.
-   - `workflow_path` pins the workflow file. Harper derives it from the token's `workflow_ref` by removing the `@<ref>` suffix, so it is `<owner>/<repo>/<path>`.
-   - `environment` is the ref gate. Without it, anyone who can push a branch can mint a token.
-   - `audience` must be the exact target URL with its port and a **trailing slash**.
-   - A workflow that deploys on a push to `main` can pin `workflow_ref` (`my-org/my-app/.github/workflows/deploy.yml@refs/heads/main`) instead, which gates the ref by itself.
-
-3. **Configure the GitHub environment**: in **Settings → Environments → production**, set **Deployment branches and tags** to the `v*` tag pattern. Add required reviewers if a release needs approval.
-
-4. **Store the target as a repository variable** (not a secret — it is not sensitive):
-
-   ```bash
-   gh variable set HARPER_CLI_TARGET --repo my-org/my-app --body https://my-cluster.example.com:9925/
-   ```
-
-##### How OIDC Authentication Works in the Workflow
-
-Once a trust policy exists, every `harper` command in the deploy job authenticates through it automatically when all four conditions hold:
-
-1. **The job may request an identity token.** On GitHub Actions that is `permissions: id-token: write` on the job.
-2. **`HARPER_CLI_TARGET` is the policy's `audience`.** The CLI requests its token for the target it connects to, so the target must be the URL the policy names, with its port and trailing slash. Use `vars.HARPER_CLI_TARGET` — it is not sensitive, so a repository variable rather than a secret.
-3. **The run matches the policy's claims**: its repository, its workflow file and branch, and its environment.
-4. **Nothing else is configured to authenticate.** `auth_username=`/`auth_password=`, credentials in the target URL, `HARPER_CLI_USERNAME`/`HARPER_CLI_PASSWORD`, `HARPER_CLI_REFRESH_TOKEN` or `HARPER_CLI_OPERATION_TOKEN`, and a saved `harper login` all outrank the exchange.
-
-What each command may then do is up to the role of the user the policy names: a role that lists only `deploy_component`, `get_job` and `registration_info`, like the one setup creates, refuses anything else with a `403`.
-
-The exchange runs only when GitHub sets `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which it does for a job that declares `permissions: id-token: write`. Without them, the CLI falls through to its other credential sources rather than reporting a failure.
-
-Nothing in the workflow names the policy. The CLI prints to stderr which policy authenticated it and as whom:
-
-```
-Requesting a GitHub Actions identity token for https://my-instance.harperdb.io:9925/...
-Authenticated as 'ci-deploy' via OIDC trust policy 'my-app-prod'.
+```bash
+harper login https://my-cluster.example.com:9925
+harper deploy setup=true provider=github-actions project=my-app
 ```
 
-Diagnose a rejected exchange with `list_oidc_trust` (check for `invalid_reason` on each entry) and the instance's `oidc-trust` log. The server deliberately does not report which check failed.
+If your workflow file is not `.github/workflows/deploy.yaml`, pass `workflow=` explicitly — otherwise the policy pins `deploy.yaml` and runs of your workflow can't match it:
 
-##### Policy Specificity for GitHub Actions
+```bash
+harper deploy setup=true provider=github-actions project=my-app workflow=.github/workflows/deploy.yml
+```
 
-For `https://token.actions.githubusercontent.com`, a policy must satisfy all three of these:
+The command does the following automatically:
+
+1. Resolves the GitHub repository's numeric id and canonical name from the `origin` remote (or `repo=<owner>/<name>`). Pass `repository_id=<id>` when neither `gh` nor the public API can answer (e.g., a private repo without `gh`).
+2. Validates the workflow file: it must be able to run on `main` (or `branch=`), run a job in the `production` environment (or `environment=`), and grant `id-token: write`. A workflow that can never match stops setup before anything is written.
+3. Creates a role and a user named `<project>-ci-deploy` with permissions limited to `deploy_component`, `get_deployment`, `get_job`, and `registration_info`, plus the trust policy `github-actions-<project>`.
+4. Reads the policy back and compares it claim by claim with what it intended to write.
+5. Sets the repository's `HARPER_CLI_TARGET` variable via `gh` if one doesn't already exist.
+
+**Only creates — never updates.** Running setup again leaves the cluster and variable unchanged. A role, user, or policy that already exists but differs stops setup before writing. To replace a policy:
+
+```bash
+harper drop_oidc_trust id=github-actions-<project>
+# then run setup again
+```
+
+To revoke pipeline access:
+
+```bash
+harper drop_oidc_trust id=github-actions-<project>
+harper alter_user username=<project>-ci-deploy active=false
+```
+
+`drop_oidc_trust` stops new runs. `alter_user active=false` also invalidates tokens already issued (which last one hour).
+
+> **Tag-triggered deploys cannot use `setup`.** The policy setup writes pins `workflow_ref` to a branch. A workflow that deploys on tags needs a policy written by hand (see [Manual trust policy](#2-manual-trust-policy-tag-triggered-deploys) below). See also [deploying-to-harper-fabric.md](deploying-to-harper-fabric.md) for cluster-level deployment context.
+
+---
+
+##### 2. Manual trust policy (tag-triggered deploys)
+
+Create a deploy-only role and user. Note that `restart_service` is not needed — Harper starts the rolling restart's job itself. The password is required to create the user but a GitHub Actions pipeline never uses it, so this command discards it:
+
+```bash
+harper add_role role=ci_deploy permission='{"operations":["deploy_component","get_job","get_deployment","registration_info"]}'
+harper add_user username=ci-deploy role=ci_deploy active=true password="$(openssl rand -base64 32)"
+```
+
+Add a trust policy pinning `repository_id`, `workflow_path`, and `environment` (not `workflow_ref`, because the tag is unknown at policy-write time):
+
+```bash
+harper add_oidc_trust \
+  id=my-app-release \
+  issuer=https://token.actions.githubusercontent.com \
+  audience=https://my-cluster.example.com:9925/ \
+  user=ci-deploy \
+  claims='{"repository_id":"67890","workflow_path":"my-org/my-app/.github/workflows/deploy.yml","environment":"production"}'
+```
+
+Key claim rules:
 
 | Requirement            | Satisfied by one of                                                      | Left open otherwise                             |
 | ---------------------- | ------------------------------------------------------------------------ | ----------------------------------------------- |
@@ -2625,23 +2916,133 @@ For `https://token.actions.githubusercontent.com`, a policy must satisfy all thr
 | **Pin the workflow**   | `workflow_ref`, `workflow_path`, `job_workflow_ref`, `job_workflow_path` | Any workflow in that repository                 |
 | **Gate the ref**       | `workflow_ref`, `ref`, `environment`                                     | Any branch that can be pushed to the repository |
 
-Additional constraints:
+- **`repository_id`** — immutable; survives renames. Look it up with `gh api repos/my-org/my-app --jq .id`.
+- **`workflow_path`** — derived from `workflow_ref` by removing the `@<ref>` suffix; format is `<owner>/<repo>/<path>`.
+- **`workflow_ref`** pins workflow and ref together. Use for branch-triggered deploys, e.g. `my-org/my-app/.github/workflows/deploy.yml@refs/heads/main`.
+- **`environment`** is the ref gate — without it, anyone who can push a branch can run the pinned workflow on it and mint a token. In the repository's **Settings → Environments → production**, set **Deployment branches and tags** to the `v*` tag pattern.
+- `audience` must be the exact target URL with its port and a **trailing slash**.
+- `ref_type: tag` is not accepted as a ref gate, `sub` is not accepted as a pin, and `job_workflow_ref` pins the workflow without gating the ref. `pull_request_target` runs are denied unless the policy constrains `event_name` (and in a public repository, GitHub's default policy blocks such runs unless you allow them — see [Allow `pull_request_target`](#5-allow-pull_request_target-in-public-repositories) below).
 
-- `repository_id` is preferred over `repository` — it is immutable and survives renames.
-- A tag-triggered release cannot pin `workflow_ref` since the tag is unknown when the policy is written. Pin `workflow_path` and gate on `environment`.
-- `ref_type: tag` is not accepted as a ref gate, `sub` is not accepted as a pin, and `job_workflow_ref` pins the workflow without gating the ref. `pull_request_target` runs are denied unless the policy constrains `event_name`.
+Store the target as a repository variable (not a secret):
 
-##### Revoking Access
+```bash
+gh variable set HARPER_CLI_TARGET --repo my-org/my-app --body https://my-cluster.example.com:9925/
+```
 
-- **Stop future runs**: `harper drop_oidc_trust id=github-actions-<project>` (does not revoke already-issued tokens, which are valid up to one hour).
-- **Stop an already-issued token**: `harper alter_user username=<project>-ci-deploy active=false`.
-- **No CI secret to rotate** — there is none.
+---
+
+##### 3. How OIDC authentication works in the workflow
+
+A job with `id-token: write` can request a GitHub identity token. The Harper CLI trades it for a one-hour operation token when all four conditions hold:
+
+1. The job declares `permissions: id-token: write`.
+2. `HARPER_CLI_TARGET` equals the policy's `audience` (with port and trailing slash).
+3. The run matches the policy's claims (repository, workflow, branch/environment).
+4. **Nothing else is configured to authenticate.** `auth_username=`/`auth_password=`, credentials in the target URL, `HARPER_CLI_USERNAME`/`HARPER_CLI_PASSWORD`, `HARPER_CLI_REFRESH_TOKEN` or `HARPER_CLI_OPERATION_TOKEN`, and a saved `harper login` all outrank the exchange.
+
+Nothing in the workflow names the policy. Every `harper` command in the job (`harper deploy`, `harper get_job`, etc.) authenticates through it automatically.
+
+The exchange runs only when GitHub sets `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, which it does for a job that declares `permissions: id-token: write`. Without them, the CLI falls through to its other credential sources rather than reporting a failure.
+
+On success the CLI prints to stderr which policy authenticated it and as whom:
+
+```
+Requesting a GitHub Actions identity token for https://my-instance.harperdb.io:9925/...
+Authenticated as 'ci-deploy' via OIDC trust policy 'my-app-prod'.
+```
+
+Diagnose a rejected exchange with `list_oidc_trust` and the instance's `oidc-trust` log — the server deliberately does not report which check failed.
+
+---
+
+##### 4. Inspect and manage trust policies
+
+**List all policies** (including disabled ones) — `super_user` only:
+
+```bash
+harper list_oidc_trust
+```
+
+Returns `{ "policies": [ ... ] }`. Each entry includes `id`, `issuer`, `audience`, `claims`, `user`, `operations`, `enabled`, `invalid_reason`, `exchangeable`, `updated_by`, and timestamps.
+
+Check `invalid_reason` first when diagnosing a rejected exchange — it is set when the policy is malformed or the user it names was deleted or deactivated. When two exchangeable policies can match the same token but give it a different user or operations, both carry `invalid_reason` naming the rival.
+
+**Drop a policy** — `super_user` only:
+
+```bash
+harper drop_oidc_trust id=my-app-prod
+```
+
+Fails with `404` if no policy has that `id`. Does not revoke tokens already issued — also run `alter_user` to stop an in-flight token.
+
+---
+
+##### 5. Allow `pull_request_target` in public repositories
+
+From December 2, 2026, GitHub blocks `pull_request_target` by default in public repositories. Harper's preview trust model requires the workflow to run from the copy on the default branch, and its trust policies pin `event_name: pull_request_target`, so switching to `pull_request` is not an option.
+
+**With `harper preview setup`** in a public repository, pass `actions_policy=true` to let setup create the policy automatically. Setup never changes an existing policy; one that blocks the event, or one for the workflow that is turned off, is reported with what to change. Check **Settings → Actions → Policy insights** to see workflow runs that were blocked (or would be blocked while a policy is in `evaluate` mode).
+
+**By hand via `gh` CLI** (repository administrator with `repo` scope):
+
+```bash
+gh api --method POST 'repos/my-org/my-app/actions/policies' \
+  -H 'X-GitHub-Api-Version: 2026-03-10' \
+  --input - <<'EOF'
+{
+  "name": "Allow Harper previews",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/preview.yaml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target"]
+      }
+    }
+  ]
+}
+EOF
+```
+
+**In the repository UI**: **Settings → Actions → Policies** → create a policy with **Enforcement status: Active**, target `.github/workflows/preview.yaml`, enable **Restrict events**, add `pull_request_target` to **Allowed events**.
+
+`restrict_action_events` acts as an allowlist for the targeted workflow only. Add every other event the file runs on. Policies layer across repository, organization, and enterprise levels, so an organization or enterprise policy can still block the event even when a repository policy allows it.
+
+For an organization policy, `POST /orgs/<org>/actions/policies` takes the same `rules` and `workflow_path` plus a repository condition: `repository_name` (for example `{ "include": ["<repo>"], "exclude": [] }`), `repository_id`, or `repository_property`.
+
+---
+
+##### 6. Give Harper a durable credential for a private source
+
+Skip this section if your repository is public or your package is on a public registry.
+
+Harper keeps the credential (encrypted, in the secrets store) with the component's configuration so that later installs — a new node joining the cluster, a reinstall after a restore — can fetch the package again. Use a durable token, not your workflow's ephemeral `GITHUB_TOKEN`.
+
+For a private repository (git-tag deploys), store a fine-grained personal access token with **Contents: read-only** permission. For GitHub Packages, store a durable token with the `read:packages` scope:
+
+```bash
+# For a private repository:
+harper deploy setup=true provider=github project=my-app
+
+# For GitHub Packages:
+harper deploy setup=true provider=npm project=my-app registry=https://npm.pkg.github.com scope=@my-org
+```
+
+The name is derived from the component and the host: `deploy.my-app.git.github.com` for the repository, and `deploy.my-app.npm.pkg.github.com` for GitHub Packages. The workflows reference it by that name — the token never appears in your pipeline.
+
+---
 
 #### Examples
 
-##### Path A: Deploy a Tagged Release (`v1.2.3`) from the Repository
+##### Path A — deploy a tagged release (`v1.2.3`) from the repository
 
-Push a semver tag (`v1.2.3`), and every node clones and installs that commit. `by_ref=true` deploys `git+https://github.com/<owner>/<repo>.git#<sha>`, where the SHA is the commit the tag points to (`GITHUB_SHA`), and every node clones that exact commit even if the tag moves later. For a private repository, add `credential=true` to attach the stored credential (`deploy.my-app.git.github.com`). If the repository needs a build step to be runnable, don't reach for `install_allow_scripts`: use Path B.
+Push a semver tag (`v1.2.3`), and every node clones and installs that commit. `by_ref=true` deploys `git+https://github.com/<owner>/<repo>.git#<sha>`, where the SHA is the commit the tag points to (`GITHUB_SHA`), and every node clones that exact commit even if the tag is moved later. Pass `ref=<sha>` to deploy a different commit. If this repository needs a build step to be runnable, use Path B instead — don't reach for `install_allow_scripts`.
 
 ```yaml
 # .github/workflows/deploy.yml
@@ -2660,17 +3061,19 @@ jobs:
     env:
       HARPER_CLI_TARGET: ${{ vars.HARPER_CLI_TARGET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - run: npm install --global harper@^5.3
       - name: Deploy the tagged commit
         run: harper deploy project=my-app by_ref=true restart=rolling json=true > deploy.json
       - name: Wait for every node to take the release
         run: |
+          # From v5.4.0 a certified rolling deploy waited for every node itself.
+          [ "$(jq -r '.rollout.status // empty' deploy.json)" != success ] || exit 0
           JOB_ID=$(jq -r '.restartJobId // empty' deploy.json)
           [ -n "$JOB_ID" ] || { echo "The rolling deploy returned no restartJobId"; exit 1; }
           LAST="could not be read"
@@ -2688,19 +3091,9 @@ jobs:
           exit 1
 ```
 
-Key details:
+For a private repository, add `credential=true` to the deploy command.
 
-- **No secrets.** `HARPER_CLI_TARGET` is the only thing the workflow is given. `id-token: write` lets the CLI request an identity token, and `environment: production` puts the `environment` claim the trust policy requires into it.
-- **`persist-credentials: false`** keeps the job's `GITHUB_TOKEN` out of `.git/config`.
-- **`harper@^5.3`** pins the CLI's major version. 5.3 is the first CLI that authenticates with the identity token.
-- **`replicated` isn't needed.** On Harper Fabric and Harper Pro, a deploy goes to every node unless you pass `replicated=false`. Each node fetches and installs the package itself.
-- **`restart=rolling`** restarts nodes one at a time. Use `restart=true` for a single-node or dev instance.
-- **`json=true`** prints the deploy's result as JSON on stdout; progress and authentication messages go to stderr.
-- **The wait step** polls `restartJobId` via `get_job` until `COMPLETE` or `ERROR`, checking `.[0].status`. It retries a poll that fails (such as one that reaches a node while it restarts) and gives up after 60 polls (~10 minutes).
-- **`certification`**: on v5.4.0 and later, `restart=rolling` loads the release in a canary worker on each node before that node serves it, so a release that fails to load is rejected. The `certification` field in the deploy result reflects this. With `restart=rolling` on v5.4.0 and later, the deploy can report `success` before the rolling job has visited all nodes — wait on the job, not the record.
-- **The job lives on one node.** Through a **load-balanced** cluster URL, polls must eventually reach that node. Routing that always sends polls to a different node than the deploy causes the wait step to fail saying the job was not on the node that answered.
-
-##### Path B: Build in CI, Publish to GitHub Packages, Deploy the Artifact
+##### Path B: build in CI, publish to GitHub Packages, deploy the artifact
 
 Give `package.json` a scoped name and `"publishConfig": { "registry": "https://npm.pkg.github.com" }`:
 
@@ -2729,12 +3122,12 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           registry-url: https://npm.pkg.github.com
           scope: '@my-org'
       - run: npm ci
@@ -2756,9 +3149,9 @@ jobs:
     env:
       HARPER_CLI_TARGET: ${{ vars.HARPER_CLI_TARGET }}
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - run: npm install --global harper@^5.3
       - name: Deploy the published version
         run: |
@@ -2767,6 +3160,7 @@ jobs:
             restart=rolling json=true > deploy.json
       - name: Wait for every node to take the release
         run: |
+          [ "$(jq -r '.rollout.status // empty' deploy.json)" != success ] || exit 0
           JOB_ID=$(jq -r '.restartJobId // empty' deploy.json)
           [ -n "$JOB_ID" ] || { echo "The rolling deploy returned no restartJobId"; exit 1; }
           LAST="could not be read"
@@ -2784,57 +3178,63 @@ jobs:
           exit 1
 ```
 
-Two jobs keep the identity token isolated: `publish` installs, builds, tests and publishes with `contents: read` and `packages: write` only — it cannot request an identity token. `deploy` runs once `publish` finishes (`needs: publish`), holds `environment: production` and `id-token: write`, and installs only the Harper CLI before deploying.
+The workflow has two jobs so the job that can request an identity token runs none of your code. `publish` installs, builds, tests, and publishes with `contents: read` and `packages: write` only — it can't request an identity token. `deploy` runs once `publish` has finished (`needs: publish`), holds the `production` environment and `id-token: write`, and installs only the Harper CLI. Only the `deploy` job names the environment, so only its token carries the `environment` claim the policy requires.
 
-Credential roles:
-
-- **Publishing** and installing private `@my-org` dependencies use the workflow's ephemeral `GITHUB_TOKEN` (`packages: write` includes read). Both happen entirely inside `publish`.
-- **Installing on Harper nodes** uses the durable `read:packages` token stored as `deploy.my-app.npm.pkg.github.com` — because installs can happen long after this workflow ends.
-
-For `my-app`, the credential names are `deploy.my-app.git.github.com` for the repository and `deploy.my-app.npm.pkg.github.com` for GitHub Packages. Store a durable credential once from your machine:
+##### Organization-wide `pull_request_target` policy
 
 ```bash
-harper deploy setup=true provider=github project=my-app
-# or for GitHub Packages:
-harper deploy setup=true provider=npm project=my-app registry=https://npm.pkg.github.com scope=@my-org
-```
-
-For a private repository, use a GitHub fine-grained personal access token with **Contents: read-only** scoped to the application repository. For GitHub Packages, use a token with the `read:packages` scope. Do not use the workflow's ephemeral `GITHUB_TOKEN` for the durable credential — it expires when the job ends.
-
-##### Check the Deployment Record
-
-```bash
-harper get_deployment deployment_id="$(jq -r .deployment_id deploy.json)" json=true
-```
-
-Only the node you called writes that record, so with `restart=rolling` on v5.4.0 and later it can report `success` before the job has visited the other nodes, and keeps reporting it if one of them rejects the release. Wait on the job, not the record, to confirm all nodes took the release. `list_deployments` gives the history of what was deployed and when.
-
-##### List and Inspect Trust Policies
-
-```bash
-harper list_oidc_trust
-```
-
-Returns `{ "policies": [ ... ] }`. Each entry includes `id`, `issuer`, `audience`, `claims`, `user`, `enabled`, and optionally `invalid_reason`. Check `invalid_reason` first when diagnosing a rejected exchange — it is set when the policy is malformed or its user was deleted or deactivated.
-
-##### Drop a Trust Policy
-
-```bash
-harper drop_oidc_trust id=github-actions-<project>
+gh api --method POST 'orgs/my-org/actions/policies' \
+  -H 'X-GitHub-Api-Version: 2026-03-10' \
+  --input - <<'EOF'
+{
+  "name": "Allow Harper previews",
+  "enforcement": "active",
+  "conditions": {
+    "repository_name": {
+      "include": ["my-app"],
+      "exclude": []
+    },
+    "workflow_path": {
+      "include": [".github/workflows/preview.yaml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target"]
+      }
+    }
+  ]
+}
+EOF
 ```
 
 #### Notes
 
-- `HARPER_CLI_REFRESH_TOKEN` and any other stored credential outrank the OIDC exchange. Remove them from the workflow if switching to OIDC.
-- **Go back to a previous release** by activating its `deployment_id`, with no rebuild or reinstall: `harper deploy project=my-app deployment_id=<id> restart=rolling`. To deploy a release that is no longer kept, re-run the deploy with its tag or version.
-- **Rotating the deploy credential**: run `harper deploy setup=true` again with the same name and a new value. The pipeline doesn't change.
-- **Revoking the pipeline's access**: `harper drop_oidc_trust` stops new runs; `harper alter_user` also stops a token already issued (valid up to one hour).
-- The `<project>-ci-deploy` user created by setup can deploy any component on the cluster, not only the named project. Access control comes down to who can merge to the branch.
-- The `audience` in `add_oidc_trust` must be the exact target URL with its port and a trailing slash.
-- For tag-triggered workflows, `provider=github-actions` setup is not sufficient — it pins a branch. Write the policy manually using `add_oidc_trust` with `workflow_path` and `environment` claims.
-- `token.actions.githubusercontent.com` is the required `issuer` value for GitHub Actions OIDC policies.
-- Git-host credentials require git ≥ 2.31 on the Harper nodes and are not supported on Windows nodes. Registry credentials have no such constraints.
-- See [deploying-to-harper-fabric.md](deploying-to-harper-fabric.md) for cluster-level deployment context.
+- **`load-balanced` cluster URLs and rolling deploys**: Harper does not replicate jobs, so only the node that received the deploy knows the rolling job. Through a load-balanced URL, at least one `get_job` poll must reach that node. If your load balancer routes polls to a different node than the deploy, use one node's own URL for both the deploy and the wait, and as the trust policy's `audience`.
+- **`HARPER_CLI_REFRESH_TOKEN` must be absent.** Any configured credential — including `HARPER_CLI_REFRESH_TOKEN`, `HARPER_CLI_USERNAME`/`HARPER_CLI_PASSWORD`, or a saved `harper login` — outranks the OIDC exchange. Remove stored credentials before enabling OIDC.
+- **`.[0].status`** is the path `get_job` returns for a job's status in its JSON array response.
+- **`restartJobId`** is the field in `deploy.json` that identifies the rolling restart job to poll.
+- **`registration_info`** is required in the deploy role — without it, the cluster logs a refused operation on every run (the deploy still works).
+- **`get_deployment`** is required — without it, `harper deploy restart=rolling` fails with `403` when waiting for every node.
+- **`deploy_component`** is the core deploy operation; `get_job` is needed for the wait-step polling pattern.
+- **`invalid_reason`** on a `list_oidc_trust` entry means the policy cannot authenticate anyone — check it first when diagnosing a rejected exchange.
+- **`token.actions.githubusercontent.com`** is the required `issuer` value for all GitHub Actions OIDC policies.
+- **`persist-credentials: false`** keeps the job's `GITHUB_TOKEN` out of `.git/config`, where `actions/checkout` otherwise leaves it for every later step. From v6 it saves the token in a file under `$RUNNER_TEMP` rather than in `.git/config`, which `harper deploy` uploads with the checkout, but later steps can still read it.
+- **`harper@^5.3`** pins the CLI major version; 5.3 is the first version that authenticates with the identity token.
+- **`by_ref=true`** deploys `git+https://github.com/<owner>/<repo>.git#<sha>` using `GITHUB_SHA` — every node clones that exact commit even if the tag moves.
+- **`credential=true`** attaches the stored git credential (e.g., `deploy.my-app.git.github.com`) for private repository deploys.
+- **`environment: production`** on the job puts the `environment` claim into the identity token — required for the trust policy to match.
+- **Deployment branches and tags**: set this to `v*` in **Settings → Environments → production** to restrict which refs can use the environment gate.
+- **`add_oidc_trust` replaces a policy with the same id**, so setup checks for conflicts just before writing. A policy with the same id created by another super user in that moment could still be overwritten.
+- **`alter_user`** (`alter_user username=<project>-ci-deploy active=false`) stops tokens already issued, not just future exchanges.
+- **`drop_oidc_trust`** stops future exchanges but does not revoke tokens already minted — combine with `alter_user` when responding to a suspected compromise.
+- **`replicated` isn't needed.** On Harper Fabric and Harper Pro, a deploy goes to every node unless you pass `replicated=false`. Each node fetches and installs the package itself.
+- **`restart=rolling`** restarts nodes one at a time. `restart=true` deploys to every node at once; each node replaces its workers a few at a time while the others keep serving.
+- **`certification`**: on v5.4.0 and later, `restart=rolling` loads the release in a canary worker on each node before that node serves it, so a release that fails to load is rejected. The `certification` field in the deploy result reflects this; when it is `unavailable`, the canary step is skipped and the wait step polls `restartJobId` as before.
+- **`deployment_id`**: `deploy.json` carries a `deployment_id`. **Go back to a previous release** by activating its `deployment_id`, with no rebuild or reinstall: `harper deploy project=my-app deployment_id=<id> restart=rolling`. Use `list_deployments` to see the history of what was deployed and when, and filter by commit with `sha`.
 
 ### 4.3 Creating a Harper Fabric Account and Cluster
 
@@ -2982,6 +3382,8 @@ don't have `deploy:setup-ci`. To move one over:
 
 Instructions for the agent to follow when serving web content from Harper.
 
+**Instead of:** Nginx, Vercel, or Netlify for the frontend; a separate Vite dev server. Use this rule rather than adding that service. See `harper-architecture`.
+
 #### When to Use
 
 Use this skill when you need to serve a frontend (HTML, CSS, JS, or a React/Vue app) directly from your Harper instance — either plain static files or an integrated Vite app with hot module replacement (HMR) in development and a real production build when deployed.
@@ -3088,6 +3490,8 @@ On deploy the plugin runs `vite build` at startup (and rebuilds when `files` cha
 ### 4.6 Harper Logging
 
 Instructions for the agent to follow when implementing logging in Harper applications, including direct logger usage, tagged loggers, and console capture behavior.
+
+**Instead of:** Separate log shippers for app logs (pino or winston transports). Use this rule rather than adding that service. See `harper-architecture`.
 
 #### When to Use
 
@@ -3245,13 +3649,15 @@ Tagged entries appear in `hdb.log` with the tag in the header:
 
 Instructions for the agent to follow when loading environment variables from `.env` files into a Harper application using the `loadEnv` plugin.
 
+**Instead of:** `dotenv`. Use this rule rather than adding that service. See `harper-architecture`.
+
 #### When to Use
 
-Apply this rule when a Harper application needs to supply secrets, API endpoints, or other configuration values to component code via `process.env` without hardcoding them. Use this whenever a `.env` file must be loaded at application startup.
+Apply this rule when a Harper application needs to supply secrets, API endpoints, or other configuration values to component code via `process.env` without hardcoding them. Use this whenever a `.env` file must be loaded at application startup before other components run.
 
 #### How It Works
 
-1. **Declare `loadEnv` first in `config.yaml`**: Place `loadEnv` before all other components so environment variables are available when dependent components start.
+1. **Declare `loadEnv` first in `config.yaml`**: Place `loadEnv` before all other components so environment variables are available when dependent components start. Harper is single-process, so variables loaded onto `process.env` are shared across all components.
 
    ```yaml
    # config.yaml — loadEnv must come first
@@ -3259,13 +3665,11 @@ Apply this rule when a Harper application needs to supply secrets, API endpoints
      files: '.env'
    ```
 
-2. **Set the `files` option**: Provide one or more paths or glob patterns pointing to the env file(s) to load. This option is required.
+2. **Specify files to load**: Set the `files` option to a path, glob pattern, or list of paths. This is the only required option.
 
-3. **Access variables in component code**: After loading, all values from the specified files are available on `process.env` and shared across all components in the single Harper process.
+3. **Control override behavior**: By default, existing environment variables take precedence over values in `.env` files. Set `override: true` to make loaded values overwrite existing environment variables.
 
-4. **Control override behavior with `override`**: By default, existing environment variables take precedence over values in `.env` files. Set `override: true` to reverse this — loaded values will overwrite variables already present in the shell or container environment.
-
-5. **Load multiple files when needed**: Specify a list or a glob pattern under `files`. Files are loaded in the order specified.
+4. **Access values in component code**: After loading, all values from the specified files are available on `process.env` throughout your components.
 
 ##### Configuration Options
 
@@ -3276,14 +3680,38 @@ Apply this rule when a Harper application needs to supply secrets, API endpoints
 
 #### Examples
 
-**Basic usage — load a single `.env` file:**
+**Basic single file:**
 
 ```yaml
 loadEnv:
   files: '.env'
 ```
 
-**Full `config.yaml` with `loadEnv` declared first:**
+**Override existing environment variables:**
+
+```yaml
+loadEnv:
+  files: '.env'
+  override: true
+```
+
+**Multiple explicit files** (loaded in order specified):
+
+```yaml
+loadEnv:
+  files:
+    - '.env'
+    - '.env.local'
+```
+
+**Glob pattern:**
+
+```yaml
+loadEnv:
+  files: 'env-vars/*'
+```
+
+**Full `config.yaml` with dependent components:**
 
 ```yaml
 # config.yaml — loadEnv must come first
@@ -3296,46 +3724,21 @@ myApp:
   files: './src/*.js'
 ```
 
-**Override existing environment variables:**
-
-```yaml
-loadEnv:
-  files: '.env'
-  override: true
-```
-
-**Load multiple files as a list:**
-
-```yaml
-loadEnv:
-  files:
-    - '.env'
-    - '.env.local'
-```
-
-**Load multiple files using a glob pattern:**
-
-```yaml
-loadEnv:
-  files: 'env-vars/*'
-```
-
 #### Notes
 
-- `loadEnv` is built into Harper — it does not need to be installed, only declared in `config.yaml`.
-- Variables are loaded onto `process.env` and shared across all components. Declare `loadEnv` before any component that depends on those variables.
-- `loadEnv` supplies **application** environment variables only. It does **not** configure Harper itself. Harper's own configuration is composed at startup before any `loadEnv` runs, so variables such as `HARPER_CONFIG`, `HARPER_SET_CONFIG`, and `HARPER_DEFAULT_CONFIG` delivered through a `.env` file are read too late and are ignored.
-- To change Harper's own configuration, use the configuration file directly or export variables in the real process/container environment before Harper starts.
-- For production credentials, prefer the encrypted secrets store over a committed `.env` file. Secrets are delivered to components via `process.env` and never appear in operation logs or replication payloads.
-- Individual `.env` values can also be stored encrypted so plaintext never reaches the API, logs, or replication payload.
+- `loadEnv` is built into Harper — do not install it separately. Only declare it in `config.yaml`.
+- `loadEnv` supplies **application** environment variables for component code. It does **not** configure Harper itself.
+- Harper's own configuration is composed at startup **before** any `loadEnv` runs. Variables such as `HARPER_CONFIG`, `HARPER_SET_CONFIG`, and `HARPER_DEFAULT_CONFIG` delivered through a `.env` file are read too late and are ignored. Set Harper configuration in the configuration file or export variables in the real process/container environment before Harper starts.
+- A component's `.env` file can be managed remotely via the Operations API (`get_env_keys`, `set_env_value`, `delete_env_value`). Changes reach running code only after worker threads restart.
+- For production credentials, prefer the encrypted secrets store over a committed `.env` file. Individual `.env` values can also be stored encrypted. See [Encrypted Environment Values](encrypted-values.md) and [Secrets](secrets.md).
 
 ### 4.8 v5 Upgrade: Breaking Changes and Migration Guide
 
-Instructions for the agent to follow when migrating a Harper application to v5, covering all breaking changes and required code updates.
+Instructions for the agent to apply when migrating a Harper application to v5, covering all breaking changes and required code updates.
 
 #### When to Use
 
-Apply this rule when upgrading an existing Harper application from v4 to v5, when encountering runtime errors after upgrading, or when reviewing application code for v5 compatibility. Every breaking change listed here must be addressed before the application will behave correctly under v5.
+Apply this rule when upgrading an existing Harper application from v4 to v5, when encountering runtime errors related to module loading, transactions, record access, or process spawning after a v5 upgrade, or when scaffolding new v5-compatible application code.
 
 #### How It Works
 
@@ -3345,12 +3748,12 @@ Apply this rule when upgrading an existing Harper application from v4 to v5, whe
    import { tables } from 'harper';
    ```
 
-2. **Enable install scripts if needed**: Harper v5 runs `npm install` with `--ignore-scripts` by default. If your application requires install scripts (e.g., to compile native binaries), set `allowInstallScripts` in your deployment options.
+2. **Enable install scripts if needed**: Harper v5 runs `npm install` with `--ignore-scripts` by default. If your application requires install scripts (e.g., to install native binaries), set `allowInstallScripts` in your deployment options.
 
-3. **Update `Table.get` usage**: `Table.get` now returns a plain frozen record object, not a table class instance. The `wasLoadedFromSource()` method no longer exists on the returned object. Replace it with `loadedFromSource` on the `RequestTarget`:
+3. **Update `Table.get` usage**: `Table.get` now returns a plain frozen record object, not a table class instance. The `wasLoadedFromSource()` method no longer exists on the returned record. Use a `RequestTarget` and check `loadedFromSource` on the target instead.
 
    ```javascript
-   // Before
+   // Before (v4):
    const record = await Table.get(id);
    if (record.wasLoadedFromSource()) {
    	// record was loaded from origin (not cache)
@@ -3358,8 +3761,7 @@ Apply this rule when upgrading an existing Harper application from v4 to v5, whe
    ```
 
    ```javascript
-   // After
-   import { getContext } from 'harper';
+   // After (v5):
    const target = new RequestTarget();
    target.id = id;
    const record = await Table.get(target);
@@ -3368,34 +3770,23 @@ Apply this rule when upgrading an existing Harper application from v4 to v5, whe
    }
    ```
 
-   The record objects do have `getUpdatedTime` and `getExpiresAt` methods available.
+   The record objects still expose `getUpdatedTime` and `getExpiresAt` methods.
 
-4. **Handle frozen records**: The record object returned by `Table.get` is frozen — you cannot mutate it directly. Copy it before modifying:
+4. **Handle frozen records**: Records returned by `Table.get` are frozen — you cannot mutate them directly. Spread into a new object instead.
 
    ```javascript
-   // Before
+   // Before (v4):
    const record = await Table.get(id);
    record.property = 'changed';
    ```
 
    ```javascript
-   // After
+   // After (v5):
    let record = await Table.get(id);
    record = { ...record, property: 'changed' };
    ```
 
-5. **Register allowed spawn commands via `allowedSpawnCommands`**: `spawn` and `execFile` may only launch executables listed in `applications.allowedSpawnCommands` in `harper-config.yaml`. Only the first token of the command is matched. `exec` is not usable through the substituted module, and `execSync` always throws.
-
-   ```yaml
-   applications:
-     allowedSpawnCommands:
-       - npm
-       - node
-   ```
-
-   Additionally, `spawn`, `execFile`, and `fork` now require a `name` property in the `options` argument to prevent process multiplication across threads.
-
-6. **Update transaction and context usage**: Harper v5 uses asynchronous context tracking. `Table.get` and other calls now automatically inherit the current transaction. Code that previously omitted context to bypass a transaction will no longer work as expected. Explicitly commit the transaction or wrap calls in a new transaction to read updated data:
+5. **Update transaction and context usage**: Harper v5 uses asynchronous context tracking. `Table.get` and other table calls now automatically inherit the current transaction. If your code previously omitted context to bypass a transaction and read the latest data, that workaround no longer works. Explicitly commit the transaction and/or wrap reads in a new transaction using `getContext` and `transaction` from `'harper'`.
 
    ```javascript
    import { setTimeout as delay } from 'node:timers/promises';
@@ -3412,47 +3803,45 @@ Apply this rule when upgrading an existing Harper application from v4 to v5, whe
    }
    ```
 
-   Use `getContext` (exported from `'harper'`) to access the current transaction anywhere without passing context explicitly.
-
-7. **Replace `blob.save()`**: The `blob.save()` method has been removed. Use the `saveBeforeCommit` flag in the options passed to the `Blob` constructor instead.
-
-8. **Handle response `headers`**: If you return an object from a REST method with a `headers` property, Harper v5 will use it as the response headers. Ensure any object you return that incidentally has a `headers` property is intentional.
-
-9. **Configure the module loader**: Harper v5 loads application modules through Node.js's VM module API. Control this with the `moduleLoader` setting:
-
-   | Value                | Behavior                                         |
-   | -------------------- | ------------------------------------------------ |
-   | `vm-current-context` | Default. Shares intrinsics with Harper.          |
-   | `vm`                 | Separate context and intrinsics per application. |
-   | `native`             | Standard `import()`, no application context.     |
-   | `compartment`        | SES Compartments; advanced and heavier.          |
-
-   The default (`vm-current-context`) avoids `instanceof` failures for values crossing the application/Harper boundary. Choose `vm` only if you need separate per-application intrinsics. Use `native` if the VM loader causes compatibility problems you cannot otherwise resolve.
-
-   To disable the VM loader entirely and restore pre-v5 behavior:
+6. **Register allowed spawn commands**: Spawning child processes via `node:child_process` is now restricted. Only executables listed in `applications.allowedSpawnCommands` in `harper-config.yaml` may be spawned. Additionally, `spawn`, `execFile`, and `fork` require a `name` property in the `options` argument to prevent process multiplication across threads. `exec` is not usable through the substituted module, and `execSync` always throws.
 
    ```yaml
    applications:
-     moduleLoader: native
+     allowedSpawnCommands:
+       - npm
+       - node
    ```
 
-   Note: `logger` and per-app `config` are not available in `native` mode.
+7. **Replace `blob.save()`**: The `blob.save()` method has been removed. Use the `saveBeforeCommit` flag in the options passed to the `Blob` constructor instead.
 
-   If the goal is only to fix package compatibility while keeping application context for first-party code, `dependencyLoader: native` is a narrower option — it uses native loading only for npm packages while keeping the VM loader for application source files.
+8. **Configure the module loader**: Harper v5 loads application modules through Node.js's VM module API. The default mode is `vm-current-context`, which shares JavaScript intrinsics (`Object`, `Array`, `Promise`, etc.) with Harper to avoid `instanceof` and identity-check failures across the application/Harper boundary.
 
-10. **Handle intrinsic `lockdown`**: The default `lockdown` mode (`freeze-after-load`) freezes JavaScript intrinsics (`Object`, `Array`, `Promise`, `Map`, `Set`, etc.) after all application code loads. Any code or dependency that modifies intrinsic prototypes at runtime will throw a `TypeError`. If a dependency requires a temporary workaround, set:
+   ```yaml
+   applications:
+     lockdown: seal-after-load
+     moduleLoader: vm-current-context # vm-current-context (default) | vm | native | compartment
+     dependencyLoader: auto # auto (default) | app | native
+     allowedDirectory: app # app (default) | any
+   ```
 
-    ```yaml
-    applications:
-      lockdown: none
-    ```
+   - Use `vm` only if you need separate per-application intrinsics.
+   - Use `native` to restore pre-v5 behavior (standard `import()`), but note that application-specific context (tagged `logger`, per-app `config`) will not be available.
+   - Use `dependencyLoader: native` to apply native loading only to npm packages while keeping the VM loader for first-party source files.
 
-11. **Check `allowedDirectory` in production**: In production, applications can only load modules from within their own directory tree (`allowedDirectory: app`). If your application loads files from outside its directory, set:
+9. **Configure `lockdown`**: The default `lockdown: seal-after-load` seals intrinsic prototypes (`Object`, `Array`, `Promise`, `Map`, `Set`, and others) after all components load, blocking prototype pollution. Before v5.4.0 the default was `freeze-after-load`, which froze the intrinsics instead. If a dependency mutates an intrinsic prototype at runtime and throws a `TypeError`, set `lockdown: none` as a temporary workaround.
 
-    ```yaml
-    applications:
-      allowedDirectory: any
-    ```
+   ```yaml
+   applications:
+     lockdown: seal-after-load
+   ```
+
+   An in-place upgrade from v4 retains the existing config file, which has no `lockdown` value — Harper will not lock intrinsics until you explicitly add the key.
+
+10. **Check `allowedDirectory` in production**: In production, `allowedDirectory: app` is the default, restricting module loading to the application's own directory tree. If your application loads modules from outside its directory, set `allowedDirectory: any`. This restriction does not apply in dev mode.
+
+11. **Update response objects**: If a REST method returns an object with a `headers` property, Harper v5 will use it as the response headers. Ensure any object with a `headers` property returned from a REST method is intentional.
+
+12. **Use `getContext` instead of passing context explicitly**: Context no longer needs to be threaded through every call. Access it via `getContext` exported from `'harper'`. Prefer `static` methods on Resources/Tables for endpoints and access request information from the `target` argument or via `getContext`.
 
 #### Examples
 
@@ -3460,7 +3849,7 @@ Apply this rule when upgrading an existing Harper application from v4 to v5, whe
 
 ```yaml
 applications:
-  lockdown: freeze-after-load
+  lockdown: seal-after-load
   moduleLoader: vm-current-context
   dependencyLoader: auto
   allowedDirectory: app
@@ -3469,15 +3858,18 @@ applications:
     - node
 ```
 
-##### Updated import and context access
+##### Disabling the VM loader entirely
 
-```javascript
-import { tables, getContext, transaction } from 'harper';
+```yaml
+applications:
+  moduleLoader: native
 ```
 
-##### Checking `loadedFromSource` after `Table.get`
+##### Checking `loadedFromSource` and using `getContext`
 
 ```javascript
+import { getContext, transaction } from 'harper';
+
 const target = new RequestTarget();
 target.id = id;
 const record = await Table.get(target);
@@ -3486,7 +3878,7 @@ if (target.loadedFromSource) {
 }
 ```
 
-##### Copying a frozen record before mutation
+##### Spreading a frozen record
 
 ```javascript
 let record = await Table.get(id);
@@ -3495,11 +3887,11 @@ record = { ...record, property: 'changed' };
 
 #### Notes
 
-- The `logger` exported from `'harper'` is tagged with the application name when using the VM module loader. It is not available in `native` mode.
-- `instanceof` checks for values crossing the application/Harper boundary will fail when using `moduleLoader: vm` (separate intrinsics). Use `vm-current-context` (the default) to avoid this.
-- `import()` behavior depends on the `moduleLoader` setting. In `native` mode, standard Node.js `import()` is used with no application context.
-- Automatic context tracking simplifies code but requires explicit `commit()` or new `transaction()` calls when you need to observe data written within the same transaction.
-- Use `getContext` from `'harper'` rather than passing context manually through every call — this is the recommended pattern in v5.
+- The `logger` exported from `'harper'` is tagged with the application name when using the VM module loader. It is not available with `moduleLoader: native`.
+- `instanceof` checks for values crossing the application/Harper boundary will fail when using `moduleLoader: vm` (separate intrinsics). Use `moduleLoader: vm-current-context` (the default) to avoid this.
+- `import()` behavior depends on the selected `moduleLoader`. With `native`, it behaves as standard Node.js `import()` with no application context.
+- The `exec` function from `node:child_process` is not usable through the substituted module in v5; `execSync` always throws.
+- Record objects returned by `Table.get` expose `getUpdatedTime` and `getExpiresAt` even though they are frozen plain objects.
 
 ### 4.9 Delegating to the Built-in Agent
 

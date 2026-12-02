@@ -1,6 +1,6 @@
 {
 	"name": "@harperfast/skills",
-	"version": "1.15.1",
+	"version": "1.16.6",
 	"description": "Best practices for making awesome Harper apps with your favorite Agent",
 	"keywords": [],
 	"homepage": "https://github.com/harperfast",
@@ -31,6 +31,7 @@
 		"build": "node scripts/build.mjs",
 		"format": "oxfmt",
 		"format:check": "oxfmt --check",
+		"assemble": "node scripts/generation/generate-rules.mjs --assemble-only",
 		"generate": "node scripts/generation/generate-rules.mjs",
 		"lint:relationships": "node scripts/generation/lint-relationships.mjs",
 		"sync:report": "node scripts/generation/sync-report.mjs",

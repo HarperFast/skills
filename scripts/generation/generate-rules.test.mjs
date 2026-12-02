@@ -37,7 +37,7 @@ const entry = (rule) => ({
 });
 
 // A committed repository whose two rules are stale against the docs page.
-function scaffold() {
+function scaffold({ source = SOURCE, facts = FULL } = {}) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'generate-rules-'));
 	const write = (rel, content) => {
 		fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
@@ -56,11 +56,11 @@ function scaffold() {
 			const frontmatter = buildFrontmatter(rule, { sourceCommit: 'old', inputHash: 'stale' });
 			write(
 				path.join(skill.dir, skill.rulesDir, `${rule.rule}.md`),
-				composeRuleFile(frontmatter, body(rule.rule, FULL)),
+				composeRuleFile(frontmatter, body(rule.rule, facts)),
 			);
 		}
 	}
-	write('docs/build/page.md', `# Page\n\n${SOURCE}\n`);
+	write('docs/build/page.md', `# Page\n\n${source}\n`);
 	write('package.json', JSON.stringify({ private: true, scripts: { format: 'oxfmt' } }));
 	fs.copyFileSync(path.join(REPO, '.oxfmtrc.json'), path.join(root, '.oxfmtrc.json'));
 	fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(root, 'node_modules'));
@@ -168,6 +168,115 @@ test('a rule that stays lossy is held back untouched while a repaired one is wri
 		);
 		assert.equal(fs.readFileSync(rulePath(root, 'kept'), 'utf-8'), keptBefore);
 		assert.match(fs.readFileSync(rulePath(root, 'fixed'), 'utf-8'), /sourceCommit: new/);
+
+		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
+		assert.equal(validation.status, 0, validation.output);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('a fact that formatting splits is repaired before the rule is written', async () => {
+	// oxfmt spreads this bare fence over three lines.
+	const fragment = "ssr: { external: ['harper'] }";
+	const facts = `${FULL} Keep \`${fragment}\`.`;
+	const root = scaffold({ source: `${SOURCE} Keep \`${fragment}\`.`, facts });
+	try {
+		// The written body also carries the Instead-of line, so check that too.
+		const manifestPath = path.join(root, 'harper-best-practices/rules.manifest.yaml');
+		const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf-8'));
+		manifest.rules.find((rule) => rule.rule === 'fixed').replaces = ['hand-rolled clients'];
+		fs.writeFileSync(manifestPath, yaml.dump(manifest));
+
+		const { status, output, report, calls } = await generate(root, {
+			kept: [body('Kept', facts)],
+			fixed: [`${body('Fixed', FULL)}\n\n\`\`\`js\n${fragment}\n\`\`\`\n`, body('Fixed', facts)],
+		});
+		assert.equal(status, 0, output);
+		assert.deepEqual(calls, { kept: 1, fixed: 2 });
+		assert.deepEqual(
+			report.repaired.map((repaired) => [repaired.rule, repaired.restored]),
+			[['fixed', [fragment]]],
+		);
+
+		assert.match(
+			fs.readFileSync(rulePath(root, 'fixed'), 'utf-8'),
+			/\*\*Instead of:\*\* hand-rolled clients/,
+		);
+
+		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
+		assert.equal(validation.status, 0, validation.output);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('a kept file is checked as the run leaves it, formatted', async () => {
+	const fragment = "ssr: { external: ['harper'] }";
+	const facts = `${FULL} Keep \`${fragment}\`.`;
+	const root = scaffold({ source: `${SOURCE} Keep \`${fragment}\`.`, facts });
+	try {
+		// The working copy keeps the fact only in a fence the formatter splits.
+		const fenced = `${body('Kept', FULL)}\n\n\`\`\`js\n${fragment}\n\`\`\`\n`;
+		const keptPath = rulePath(root, 'kept');
+		const raw = fs.readFileSync(keptPath, 'utf-8');
+		fs.writeFileSync(keptPath, raw.slice(0, raw.indexOf('\n# ') + 1) + fenced);
+
+		const { status, output, report } = await generate(root, {
+			kept: [fenced, fenced, fenced],
+			fixed: [body('Fixed', facts)],
+		});
+		assert.equal(status, 1, output);
+		assert.equal(report.stoppedOn.rule, 'kept');
+		assert.match(report.stoppedOn.reason, /cannot be kept instead/);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('an anchor only the unformatted Instead-of line carries is repaired', async () => {
+	const root = scaffold();
+	try {
+		// oxfmt collapses the doubled space in the rendered line.
+		const spaced = 'Google  Cloud';
+		const manifestPath = path.join(root, 'harper-best-practices/rules.manifest.yaml');
+		const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf-8'));
+		const fixed = manifest.rules.find((rule) => rule.rule === 'fixed');
+		fixed.replaces = [spaced];
+		fixed.must_cover = [spaced];
+		fs.writeFileSync(manifestPath, yaml.dump(manifest));
+
+		const { status, output, calls } = await generate(root, {
+			kept: [body('Kept', FULL)],
+			fixed: [body('Fixed', FULL), body('Fixed', `${FULL} Replaces \`${spaced}\`.`)],
+		});
+		assert.equal(status, 0, output);
+		assert.deepEqual(calls, { kept: 1, fixed: 2 });
+
+		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
+		assert.equal(validation.status, 0, validation.output);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('a fact only a model-written __Instead of:__ line carries is repaired', async () => {
+	const root = scaffold();
+	try {
+		const manifestPath = path.join(root, 'harper-best-practices/rules.manifest.yaml');
+		const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf-8'));
+		manifest.rules.find((rule) => rule.rule === 'fixed').replaces = ['hand-rolled clients'];
+		fs.writeFileSync(manifestPath, yaml.dump(manifest));
+
+		const { status, output, calls } = await generate(root, {
+			kept: [body('Kept', FULL)],
+			fixed: [
+				`${body('Fixed', LOSSY)}\n\n__Instead of:__ calling \`beta()\` by hand.\n`,
+				body('Fixed', FULL),
+			],
+		});
+		assert.equal(status, 0, output);
+		assert.deepEqual(calls, { kept: 1, fixed: 2 });
 
 		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
 		assert.equal(validation.status, 0, validation.output);

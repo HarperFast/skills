@@ -7,21 +7,23 @@ metadata:
     - reference/v5/resources/overview.md#Custom External Data Source
     - reference/v5/resources/overview.md#Exporting Resources as Endpoints
     - reference/v5/components/javascript-environment.md#Module Formats
-  sourceCommit: e73e5efb2823cc52caf7a6458d67fbcff3bbff2c
-  inputHash: b2f8749a92d64168
+  sourceCommit: d5093acc40fd0df19805919fca0add4a6487f41b
+  inputHash: bddc6269ae447489
 ---
 
 # Custom Resources
 
 Instructions for the agent to follow when defining custom REST endpoints with JavaScript or TypeScript in Harper.
 
+**Instead of:** Express, Fastify, or Koa route handlers; serverless functions. Use this rule rather than adding that service. See `harper-architecture`.
+
 ## When to Use
 
-Apply this rule when you need to create custom HTTP endpoints, wrap external APIs, or register routes programmatically in a Harper application. Use it any time business logic must live outside a table-backed schema, or when you need fine-grained control over URL shape and path parameters.
+Apply this rule when creating custom HTTP endpoints in a Harper application, wrapping external APIs as resources, or registering endpoints programmatically. Use it whenever the built-in table endpoints are insufficient and business logic must live in a dedicated `Resource` class.
 
 ## How It Works
 
-1. **Import `Resource` from the `harper` package**: Always import explicitly rather than relying on globals.
+1. **Import `Resource` from `harper`**: Always import from the `harper` package rather than relying on globals.
 
    ```javascript
    import { tables, Resource } from 'harper';
@@ -45,7 +47,7 @@ Apply this rule when you need to create custom HTTP endpoints, wrap external API
    }
    ```
 
-3. **Use `static` async methods to call external services**: Each HTTP verb maps to a `static` method of the same lowercase name.
+3. **Implement async methods for external APIs**: Use `static async` methods to fetch or write to external services.
 
    ```javascript
    export class MyExternalData extends Resource {
@@ -61,22 +63,31 @@ Apply this rule when you need to create custom HTTP endpoints, wrap external API
    		});
    	}
    }
+
+   // Use as a cache source for a local table
+   tables.MyCache.sourcedFrom(MyExternalData);
    ```
 
-4. **Control the URL by choosing the export form**: The shape of the export determines the resulting URL path.
+4. **Control the URL by choosing an export form**: The shape of the export determines the resulting URL path.
 
    | Export form                                 | URL             | Notes                                                           |
    | ------------------------------------------- | --------------- | --------------------------------------------------------------- |
-   | `export class Foo extends Resource {}`      | `/Foo/`         | Class name becomes the path segment; case-sensitive.            |
+   | `export class Foo extends Resource {}`      | `/Foo/`         | Class name becomes the path segment. Case-sensitive.            |
    | `export const Bar = { Foo };`               | `/Bar/Foo/`     | Nest under an object to add a path prefix.                      |
    | `export const bar = { 'foo-baz': Foo };`    | `/bar/foo-baz/` | Use object keys for lowercase, hyphens, or non-identifier URLs. |
    | `export { Foo as '/widget/:id' }`           | `/widget/:id`   | Rename the export to set the path directly.                     |
    | `static path = '/widget/:id'` (class field) | `/widget/:id`   | Declare path on the class; overrides the export name.           |
-   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration; useful when the path is dynamic.     |
+   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration for dynamic paths.                    |
 
    URL path matching is case-sensitive — `/Foo/` and `/foo/` are different endpoints.
 
-5. **Declare dynamic path segments with `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values are bound onto `target.<name>`.
+5. **Register programmatically when the path is dynamic**: Use `server.resources.set(` to register a resource without a static export.
+
+   ```javascript
+   server.resources.set('my-path', Foo);
+   ```
+
+6. **Declare path parameters using `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values are bound onto `target.<name>`.
 
    ```javascript
    export class Widget extends Resource {
@@ -102,20 +113,9 @@ Apply this rule when you need to create custom HTTP endpoints, wrap external API
    - `static path` takes precedence over the export name.
    - Exact and static paths always win over parameterized ones. Among parameterized routes, more specific paths win: a literal segment beats `:param`, which beats `*`, compared left to right.
 
-6. **Register programmatically when the path is dynamic**: Use `server.resources.set(` with a path string and the resource class.
-
-   ```javascript
-   server.resources.set('my-path', Foo);
-   ```
-
-7. **Optionally use a resource as a cache source for a local table**: Call `sourcedFrom` on the target table.
-   ```javascript
-   tables.MyCache.sourcedFrom(MyExternalData);
-   ```
-
 ## Examples
 
-**Custom endpoint with external API wrapping:**
+**Custom endpoint with external API wrapping and cache sourcing:**
 
 ```javascript
 import { tables, Resource } from 'harper';
@@ -144,18 +144,9 @@ tables.MyCache.sourcedFrom(MyExternalData);
 import { Resource } from 'harper';
 
 export class Widget extends Resource {
-	// GET /widget/10/action/jump  ->  target.id === '10', target.action === 'jump'
 	static path = '/widget/:id/action/:action';
 	static get(target) {
 		return { id: target.id, action: target.action };
-	}
-}
-
-export class Files extends Resource {
-	// GET /files/a/b/c.txt  ->  target.rest === 'a/b/c.txt'
-	static path = '/files/*rest';
-	static get(target) {
-		return { path: target.rest };
 	}
 }
 ```
@@ -164,8 +155,9 @@ export class Files extends Resource {
 
 ```javascript
 import { Resource } from 'harper';
+import { server } from 'harper';
 
-export class Foo extends Resource {
+class Foo extends Resource {
 	static get(target) {
 		return { ok: true };
 	}
@@ -176,7 +168,7 @@ server.resources.set('my-path', Foo);
 
 ## Notes
 
-- Avoid conflicting exports between the schema and the JavaScript implementation when a resource `extends` an existing table.
+- Do not create conflicting exports between a schema definition and a JavaScript `Resource` implementation for the same table.
 - Parameterized routes appear in the generated OpenAPI document as templated paths (e.g. `/widget/{id}/action/{action}`) and in MCP `resources/templates/list` as `{param}` URI templates.
-- When bundling for SSR with a tool like Vite, keep `harper` external so it resolves to the runtime: `ssr: { external: ['harper'] }`.
-- For components in their own directory, run `npm link harper` to ensure typings match the running installation.
+- When bundling for SSR with a tool like Vite, keep `harper` external so it resolves to the runtime: e.g. `ssr: { external: ['harper'] }` in `vite.config`.
+- For components in their own directory, run `npm link harper` to ensure typings match the running installation. All installed components have `harper` automatically linked.

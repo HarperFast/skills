@@ -26,10 +26,8 @@
 
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { execFileSync } from 'node:child_process';
 import matter from 'gray-matter';
 
 import {
@@ -47,9 +45,12 @@ import {
 	frontmatterProblems,
 	SKILL_INDEX_BEGIN,
 	SKILL_INDEX_END,
+	stripInsteadOf,
+	withInsteadOf,
 } from './lib/render.mjs';
 import { bodyAtHead, droppedFacts, missingAnchors } from './lib/retention.mjs';
 import { hasLeakedMdx, MIN_GENERATED_BODY_CHARS } from './lib/body-checks.mjs';
+import { formatterError, oxfmtString } from './lib/format.ts';
 
 function parseArgs(argv) {
 	const args = { docsPath: process.env.DOCS_PATH || null };
@@ -163,6 +164,19 @@ function lintManifest(manifest, scope, errors) {
 			errors.push(`${where}: "allow_dropped" only applies to mode "generate"`);
 		}
 
+		// Human-owned list of outside services this rule stands in for. The
+		// renderer turns it into the rule's "Instead of" line.
+		if (e.replaces !== undefined) {
+			if (!Array.isArray(e.replaces) || e.replaces.length === 0) {
+				errors.push(`${where}: "replaces" must be a non-empty array`);
+			} else {
+				e.replaces.forEach((r, ri) => {
+					if (!isNonEmptyString(r))
+						errors.push(`${where}.replaces[${ri}]: must be a non-empty string`);
+				});
+			}
+		}
+
 		if (e.cross_links !== undefined) {
 			if (!Array.isArray(e.cross_links)) errors.push(`${where}: "cross_links" must be an array`);
 			else {
@@ -217,6 +231,30 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 		const meta = fm.metadata;
 		if (!isPlainObject(meta)) continue;
 
+		// The Instead-of line is rendered from `replaces`; the file must carry
+		// exactly that (present when listed, absent when not), as the formatter
+		// leaves it: oxfmt can rewrite the line, such as a doubled space.
+		const expected = withInsteadOf(body, entry.replaces);
+		const actual = body.replace(/\r\n/g, '\n');
+		let formatted = expected;
+		let formatFailed = false;
+		if (actual !== expected) {
+			try {
+				formatted = oxfmtString(expected).trim();
+			} catch (err) {
+				formatFailed = true;
+				errors.push(
+					`${where}: could not format the expected "Instead of" line: ${formatterError(err)}`,
+				);
+			}
+		}
+		if (!formatFailed && actual !== expected && actual !== formatted) {
+			errors.push(
+				`${where}: "Instead of" line is out of sync with manifest \`replaces\` ` +
+					`(run \`npm run assemble\`)`,
+			);
+		}
+
 		// --- Layer 4: per-mode body checks ---
 		if (entry.mode === 'generate' || entry.mode === 'direct') {
 			if (hasLeakedMdx(body)) {
@@ -246,7 +284,7 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 			if (entry.mode === 'direct') {
 				try {
 					const resolved = await resolveSources(docsBuildDir, entry.sources);
-					if (resolved.trim() !== body) {
+					if (resolved.trim() !== stripInsteadOf(body).trim()) {
 						errors.push(
 							`${where}: direct body is not byte-identical to its flat-markdown source (regenerate)`,
 						);
@@ -327,23 +365,6 @@ async function checkFactRetention(manifest, skill, scope, docsBuildDir, errors) 
 // AGENTS.md round-trip equality
 // ===========================================================================
 
-function oxfmtString(content) {
-	const tmp = path.join(os.tmpdir(), `validate-roundtrip-${process.pid}-${Date.now()}.md`);
-	fsSync.writeFileSync(tmp, content);
-	try {
-		execFileSync('npx', ['oxfmt', '--config', path.join(process.cwd(), '.oxfmtrc.json'), tmp], {
-			stdio: 'ignore',
-		});
-		return fsSync.readFileSync(tmp, 'utf-8');
-	} finally {
-		try {
-			fsSync.unlinkSync(tmp);
-		} catch {
-			/* ignore */
-		}
-	}
-}
-
 async function checkAgentsRoundTrip(manifest, skill, scope, errors) {
 	const rulesDir = path.join(process.cwd(), skill.dir, skill.rulesDir);
 	const agentsPath = path.join(process.cwd(), skill.dir, skill.agentsFile);
@@ -374,7 +395,7 @@ async function checkAgentsRoundTrip(manifest, skill, scope, errors) {
 	try {
 		expected = oxfmtString(assembled);
 	} catch (err) {
-		errors.push(`[${scope}] could not run oxfmt for AGENTS.md round-trip: ${err.message}`);
+		errors.push(`[${scope}] could not run oxfmt for AGENTS.md round-trip: ${formatterError(err)}`);
 		return;
 	}
 
@@ -420,7 +441,9 @@ async function checkSkillIndexRoundTrip(manifest, skill, scope, errors) {
 	try {
 		expected = oxfmtString(assembled).trim();
 	} catch (err) {
-		errors.push(`[${scope}] could not run oxfmt for ${skill.skillFile} round-trip: ${err.message}`);
+		errors.push(
+			`[${scope}] could not run oxfmt for ${skill.skillFile} round-trip: ${formatterError(err)}`,
+		);
 		return;
 	}
 

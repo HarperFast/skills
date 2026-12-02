@@ -6,15 +6,15 @@ Guidelines for exposing a Harper instance as a Model Context Protocol (MCP) serv
 
 ### 1.1 Enabling and Configuring Harper MCP Server Profiles
 
-Instructions for the agent to enable and configure Harper's MCP server profiles (`operations` and `application`) using the `mcp:` block in `harper-config.yaml`.
+Instructions for the agent to enable and configure Harper's MCP server profiles (operations and application) in `harper-config.yaml`.
 
 #### When to Use
 
-Apply this rule when adding MCP support to a Harper deployment so that LLM hosts (Claude Desktop, Cursor, Zed, custom agents) can discover and invoke Harper operations and resources. Use it when configuring rate limits, session lifecycle, allow/deny lists, or durable quota policies for either MCP profile. See [connecting-clients.md](connecting-clients.md) for wiring an MCP client to a running Harper instance.
+Apply this rule when adding MCP support to a Harper deployment, configuring which operations or resources are exposed to LLM hosts, or tuning rate limits and session behavior for either the operations or application MCP profile. Use it any time the `mcp:` block in `harper-config.yaml` needs to be created or modified.
 
 #### How It Works
 
-1. **Enable profiles via presence of their sub-block.** A profile is enabled by the **presence** of its sub-block under `mcp:` — there is no separate `enabled` flag. Add an empty map to enable a profile with all defaults:
+1. **Enable profiles via presence of their sub-block.** A profile is enabled by the **presence** of its sub-block under `mcp:` — there is no separate `enabled` flag. A minimal config that boots both profiles with defaults:
 
    ```yaml
    mcp:
@@ -22,75 +22,84 @@ Apply this rule when adding MCP support to a Harper deployment so that LLM hosts
      application: {}
    ```
 
-   - The `operations` profile mounts at `/mcp` on the **operations server** (default port `9925`).
-   - The `application` profile mounts at `/mcp` on the **application HTTP server** (default port `9926`).
+   - The operations profile mounts at `/mcp` on the **operations server** (default port `9925`).
+   - The application profile mounts at `/mcp` on the **application HTTP server** (default port `9926`).
+   - Unknown keys under `mcp`, `mcp.operations`, `mcp.application`, their `rateLimit`, or `mcp.session` fail validation and stop Harper from starting.
 
-2. **Configure the operations profile (`mcp.operations`).** This profile wraps Harper's operation catalog.
+2. **Configure the operations profile** (`mcp.operations.*`): Controls the MCP endpoint that wraps Harper's operation catalog.
 
-   | Key         | Type              | Default   | Purpose                                                                          |
-   | ----------- | ----------------- | --------- | -------------------------------------------------------------------------------- |
-   | `mountPath` | `string`          | `/mcp`    | URL path the endpoint mounts on                                                  |
-   | `allow`     | `array<string>`   | See below | Operations exposed as MCP tools (glob or literal); **replaces** the default list |
-   | `deny`      | `array<string>`   | `[]`      | Operations filtered out after `allow` is applied                                 |
-   | `maxTools`  | `integer` (min 1) | `200`     | Max tools per `tools/list` response page                                         |
+   | Key         | Type              | Default                                                                                                                                             | Purpose                                                               |
+   | ----------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+   | `mountPath` | `string`          | `/mcp`                                                                                                                                              | URL path the endpoint mounts on                                       |
+   | `allow`     | `array<string>`   | `['describe_*', 'list_*', 'search_*', 'get_job', 'get_status', 'get_analytics', 'get_metrics', 'system_information', 'read_log', 'read_audit_log']` | Operations exposed as tools; **replaces** the default, does not merge |
+   | `deny`      | `array<string>`   | `[]`                                                                                                                                                | Operations filtered out after `allow` is applied                      |
+   | `maxTools`  | `integer` (min 1) | `200`                                                                                                                                               | Max tools per `tools/list` page                                       |
 
-   Default `allow` list:
+   Setting `mcp.operations.allow` **replaces** the default list entirely — it does not merge. To expose destructive operations (e.g. `set_configuration`, `drop_table`), add them explicitly. Do not add `get_*` as a glob — it exposes `get_configuration` (which can return TLS / S3 / authentication secrets) and other sensitive operations. Avoid widening `allow` on nodes with `agent.enabled` without reading the agent operations docs first.
 
-   ```yaml
-   allow:
-     - describe_*
-     - list_*
-     - search_*
-     - get_job
-     - get_status
-     - get_analytics
-     - get_metrics
-     - system_information
-     - read_log
-     - read_audit_log
-   ```
+3. **Configure the application profile** (`mcp.application.*`): Controls the MCP endpoint that walks exported `Resource` classes. All `mcp.operations.*` keys (`mountPath`, `allow`, `deny`, `maxTools`, `rateLimit.*`) also apply to `mcp.application`. Components can publish their own content under author-chosen URIs with a static `mcpResources` array. To exclude a Resource from the MCP surface entirely, set `exportTypes.mcp = false` in its registration.
 
-   Setting `allow` **replaces** the default — it does not merge. To expose destructive operations (e.g. `set_configuration`, `drop_table`), add them explicitly.
+   Additional keys specific to the application profile:
 
-3. **Configure the application profile (`mcp.application`).** This profile walks your exported `Resource` classes and generates one MCP tool per implemented REST verb. It accepts all `mcp.operations.*` keys plus:
+   | Key                               | Type                        | Default | Purpose                                                                                     |
+   | --------------------------------- | --------------------------- | ------- | ------------------------------------------------------------------------------------------- |
+   | `generatedTools`                  | `boolean`                   | `true`  | Set `false` to suppress verb tools from exported Resources, exposing only custom `mcpTools` |
+   | `searchMaxResults`                | `integer` (min 1)           | `1000`  | Hard cap on records a `search_<resource>` tool returns per call                             |
+   | `stateless`                       | `boolean`                   | `false` | Serve without sessions for multi-node DNS load-balanced deployments                         |
+   | `instructions`                    | `string` (max 16,384 chars) | unset   | Text returned as `instructions` in `initialize` result                                      |
+   | `authentication.required`         | `boolean`                   | `false` | When `true`, rejects unauthenticated requests with `401`                                    |
+   | `authentication.resourceMetadata` | `string`                    | unset   | URL of the protected-resource metadata document named in `401` challenges                   |
 
-   | Key                | Type              | Default | Purpose                                                            |
-   | ------------------ | ----------------- | ------- | ------------------------------------------------------------------ |
-   | `searchMaxResults` | `integer` (min 1) | `1000`  | Hard cap on records a `search_<resource>` tool can return per call |
+   `allow`, `deny`, and `generatedTools` are read when the application tool set is rebuilt (at startup and on schema/Resource changes), not on every request.
 
-4. **Set rate limits for each profile (`mcp.<profile>.rateLimit.*`).** Token-bucket limits apply per `(session, tool)` pair and per session overall. Exhausted buckets return `result.isError = true` with `kind: "rate_limited"` — not a JSON-RPC error. See [rate-limiting.md](rate-limiting.md) for broader context.
+4. **Set rate limits** (`mcp.<profile>.rateLimit.*`): Token-bucket limits apply per `(session, tool)` pair and per session across all tools. Exhausted buckets return `result.isError = true` with `kind: "rate_limited"` — not a JSON-RPC error — so the LLM can back off without the transport tearing down. Numeric rate-limit values accept quoted strings (`"0.5"`) as well as plain numbers in `harper-config.yaml`.
 
-   | Key                  | Type              | Default (operations)                | Default (application) | Purpose                                                           |
-   | -------------------- | ----------------- | ----------------------------------- | --------------------- | ----------------------------------------------------------------- |
-   | `perToolPerSecond`   | `number` (min 0)  | `10`                                | `25`                  | Sustained per-tool refill rate; `0` disables                      |
-   | `perToolBurst`       | `number` (min 0)  | `20`                                | `50`                  | Burst capacity of the per-tool bucket                             |
-   | `sessionConcurrency` | `integer` (min 0) | `25`                                | `50`                  | Max concurrent `tools/call` per session                           |
-   | `sessionPerSecond`   | `number` (min 0)  | `100`                               | `200`                 | Sustained per-session rate across all tools                       |
-   | `perClientPerSecond` | `number` (min 0)  | `0` (disabled)                      | `0` (disabled)        | Sustained rate keyed on client identity (5.2.0+)                  |
-   | `perClientBurst`     | `number` (min 0)  | `perClientPerSecond` floored at `1` | same                  | Burst capacity of the per-client bucket                           |
-   | `identityHeader`     | `string`          | unset (socket IP)                   | unset                 | Trusted header supplying client identity (e.g. `x-forwarded-for`) |
+   | Key                   | Type              | Default (operations / application)  | Purpose                                                                                  |
+   | --------------------- | ----------------- | ----------------------------------- | ---------------------------------------------------------------------------------------- |
+   | `perToolPerSecond`    | `number` (min 0)  | `10` / `25`                         | Sustained per-tool refill rate; `0` disables per-tool throttling                         |
+   | `perToolBurst`        | `number` (min 0)  | `20` / `50`                         | Burst capacity of the per-tool bucket                                                    |
+   | `sessionConcurrency`  | `integer` (min 0) | `25` / `50`                         | Max concurrent `tools/call` per session                                                  |
+   | `sessionPerSecond`    | `number` (min 0)  | `100` / `200`                       | Sustained per-session rate across all tools                                              |
+   | `perClientPerSecond`  | `number` (min 0)  | `0` (disabled)                      | Sustained rate keyed on client identity (5.2.0+)                                         |
+   | `perClientBurst`      | `number` (min 0)  | `perClientPerSecond` floored at `1` | Burst capacity of the per-client bucket                                                  |
+   | `initializePerSecond` | `number` (min 0)  | `10`                                | Sustained session-creation rate per client identity; `0` disables                        |
+   | `initializeBurst`     | `number` (min 1)  | `50`                                | Burst capacity of the per-client `initialize` bucket                                     |
+   | `identityHeader`      | `string`          | unset (socket IP)                   | Trusted header supplying client identity (e.g. `x-forwarded-for`) behind a reverse proxy |
 
-   `perClientPerSecond` (5.2.0+) survives session cycling. Only set `identityHeader` when a trusted proxy strips or replaces it on untrusted traffic — a client-controlled header bypasses per-client limits entirely.
+   A denied `initialize` returns HTTP `429` with `Retry-After` and a JSON-RPC error body — not a tool result. See [rate-limiting](rate-limiting.md) for further detail.
 
-5. **Configure session lifecycle (`mcp.session.*`).** These settings apply to both profiles. A dropped session causes the next request bearing that session id to receive HTTP 404; the client is expected to re-`initialize`.
+5. **Configure session lifecycle** (`mcp.session.*`): Applies to both profiles; ignored by a stateless application profile.
 
    | Key                  | Type              | Default | Purpose                                                                 |
    | -------------------- | ----------------- | ------- | ----------------------------------------------------------------------- |
-   | `idleTimeoutSeconds` | `integer` (min 1) | `1800`  | Idle window before a session is TTL-evicted from `system.mcp_session`   |
+   | `idleTimeoutSeconds` | `integer` (min 1) | `1800`  | Idle window before a session in `system.mcp_session` is TTL-evicted     |
    | `allowClientDelete`  | `boolean`         | `false` | When `true`, accepts client-issued `DELETE /mcp` to terminate a session |
 
-6. **Register a durable quota handler (optional, 5.2.0+).** For cost control that survives restarts and session cycling, register a handler with `server.setMcpQuotaHandler`. The handler runs **after** in-memory buckets admit the call. Keep any backing table unexported (no `@export`). A handler that throws **denies** the call (fail-closed). The handler receives `{ identity, tool, user, profile, sessionId }` and must return `true` to allow or `{ allowed: false, message?, retryAfterSeconds? }` to deny.
+6. **Supply instructions from a component (optional).** Call `server.setMcpInstructions` at module load; `mcp.application.instructions` in config takes precedence over it:
 
-7. **Configure Origin validation for browser clients.** MCP validates the `Origin` header to defend against DNS-rebinding attacks. Validation reuses each profile's existing CORS config:
-   - No `Origin` header (e.g. `curl`) → always accepted.
-   - CORS disabled or `*` allow-list → any `Origin` accepted.
+   ```javascript
+   // resources.js
+   server.setMcpInstructions(
+   	'Read-only access to your organizations and clusters. To change anything, open the Studio link a result gives you.',
+   );
+   ```
+
+7. **Secure `Origin` validation**: The MCP endpoint validates the `Origin` header to defend against DNS-rebinding attacks. Rules:
+   - CORS disabled or enabled with `*` → any `Origin` is accepted.
    - CORS enabled with an explicit allow-list → `Origin` not in the list returns `403 Forbidden`.
+   - No `Origin` header (e.g. `curl` or server-to-server traffic) → always accepted.
 
-   For browser-exposed deployments, enable CORS with an explicit (non-`*`) allow-list on the relevant profile.
+   CORS config per profile:
+   - Application profile: `http.cors` + `http.corsAccessList`
+   - Operations profile: `operationsApi.network.cors` + `operationsApi.network.corsAccessList`
+
+   Both profiles accept any `Origin` out of the box. Any deployment that exposes the MCP endpoint to browsers beyond loopback should enable CORS with an explicit (non-`*`) allow-list to activate DNS-rebinding protection.
+
+8. **Register a durable quota handler** (optional, `5.2.0+`): Call `server.setMcpQuotaHandler(handler)` in a component to enforce durable per-identity quotas that survive rate-limit bypasses (e.g. session cycling). The handler runs **after** in-memory buckets admit the call. Return `true` to allow or `{ allowed: false, message?, retryAfterSeconds? }` to deny. Denials surface as `isError` tool result with `kind: 'quota_exceeded'`. A handler that throws **denies** the call (fail-closed). Pass `undefined` to clear the handler. The latest registration wins. Keep any backing table unexported.
 
 #### Examples
 
-**Minimal — both profiles on with all defaults:**
+##### Minimal — both profiles on with defaults
 
 ```yaml
 mcp:
@@ -98,7 +107,9 @@ mcp:
   application: {}
 ```
 
-**Production deployment — locked-down operations profile, raised application throughput, graceful logout:**
+##### Full deployment example
+
+Locks down the operations profile to an explicit allow list, enables graceful client logout, raises per-tool throughput for the application profile, and lowers how fast one client can open application-profile sessions:
 
 ```yaml
 mcp:
@@ -116,12 +127,14 @@ mcp:
     rateLimit:
       perToolPerSecond: 50
       perToolBurst: 100
+      initializePerSecond: 2
+      initializeBurst: 20
   session:
     idleTimeoutSeconds: 3600
     allowClientDelete: true
 ```
 
-**Durable quota handler backed by an internal table:**
+##### Durable quota handler with an internal counter table
 
 ```graphql
 # schema.graphql — internal counter, no @export
@@ -157,14 +170,12 @@ server.setMcpQuotaHandler(async ({ identity, tool, user, profile, sessionId }) =
 
 #### Notes
 
-- The `operations` profile mounts on port `9925`; the `application` profile mounts on port `9926`. These are the default ports — change `mountPath` only if `/mcp` collides with another route.
-- Setting `mcp.operations.allow` **replaces** the default list entirely. Do not add `get_*` as a glob — it exposes `get_configuration` (which can return TLS/S3/auth secrets) and other sensitive operations.
-- `perClientPerSecond` (5.2.0+) is disabled by default (`0`). Enable it to prevent session-cycling abuse.
-- The durable quota handler (5.2.0+) is fail-closed: a thrown error denies the call. Race-safety under concurrent workers is the handler's responsibility — use atomic read-modify-write for production counters.
-- Pass `undefined` to `server.setMcpQuotaHandler` to clear a registered handler. The latest registration wins on component reload.
-- Version notes: the transport and tool surface shipped across 5.1.x (complete protocol surface — prompts, resources, subscriptions, completions, cancellation, progress — in 5.1.10+). Custom content resources (`mcpResources`) are 5.1.18+. Per-client rate limiting (`perClientPerSecond`, `perClientBurst`, `identityHeader`) and the durable quota handler (`server.setMcpQuotaHandler`) are 5.2.0+. **Verify the version before relying on gated features.** Unsupported config keys (such as the `rateLimit.perClient*` security controls) are **accepted and silently ignored** by older versions — nothing errors, the feature just doesn't run. After a session is evicted, the client must re-`initialize` to establish a new session.
-- See [connecting-clients.md](connecting-clients.md) for how to connect MCP clients to these endpoints.
-- See [rate-limiting.md](rate-limiting.md) for broader rate-limiting context.
+- The operations profile mounts on port `9925`; the application profile mounts on port `9926`. Both default to the `/mcp` path.
+- **presence** of a profile's sub-block is what enables it — omitting the sub-block disables the profile entirely.
+- `mcp.application.stateless: true` requires the boolean `true`, not the string `"true"`. Enable it on all nodes simultaneously. Per-client rate limits (`perClientPerSecond`) are available in **5.2.0+**; `initializePerSecond` is on by default (5.4.0+).
+- Only set `identityHeader` when the fronting proxy strips or replaces the header on untrusted traffic — a client-controlled identity header bypasses per-client limits entirely. Harper logs a startup warning when this key is configured.
+- The durable quota handler is fail-closed: a handler that throws denies the call. Race-safety (atomic read-modify-write) is the handler's responsibility.
+- For connecting LLM host clients to the MCP endpoint, see [connecting-clients](connecting-clients.md).
 
 ### 1.2 Connecting Clients
 
@@ -271,11 +282,11 @@ Instructions for the agent to follow when exposing custom instance methods as MC
 
 #### When to Use
 
-Apply this rule when a component needs to expose non-verb instance methods as callable MCP tools. Use it whenever you need custom business logic (e.g., reconciliation, aggregation, batch operations) accessible via the MCP transport beyond the auto-generated verb tools.
+Apply this rule when a component needs to expose non-verb instance methods as callable MCP tools. Use it whenever you need to add custom business logic (e.g., reconciliation, aggregation, side-effecting operations) to the MCP tool surface beyond the auto-generated verb tools.
 
 #### How It Works
 
-1. **Declare a static `mcpTools` array** on the Resource class. Each entry names the tool, maps it to an instance method, provides a description, and defines an `inputSchema`.
+1. **Declare `mcpTools` on the Resource class**: Add a static `mcpTools` array to your Resource subclass. Each entry names the tool, maps it to an instance method, provides a description, and defines an `inputSchema`.
 
    ```javascript
    class Orders extends Tables.orders {
@@ -297,39 +308,37 @@ Apply this rule when a component needs to expose non-verb instance methods as ca
    }
    ```
 
-2. **Understand the security model.** Custom tools are exposed to **every** MCP session — including `anonymous`, unauthenticated ones. The MCP layer does **not**:
-   - Run an `allow*` gate automatically.
-   - Open a Resource transaction automatically.
-   - Filter the tool from `tools/list` based on user role.
+2. **Understand the security model — no automatic auth**: The MCP transport audits the `tools/call` but invokes the custom instance method directly. It does **not** open a Resource transaction or run an `allow*` gate automatically. Custom tools are exposed to any MCP session — including `anonymous`, unauthenticated ones. The tool is listed to every session and its method executes even when no user is logged in (`context.user` may be empty).
 
-   Unlike auto-generated verb tools (which are RBAC-filtered per user at `tools/list` time and enforce table permissions on call), a custom tool is listed to every session and its method executes even when no user is logged in. `context.user` may be empty.
-
-3. **Enforce access control inside the method.** Because the MCP layer performs no authentication or ACL check, the method itself is fully responsible. Check `context.user` at the top of the method and throw when the caller doesn't qualify:
+3. **Enforce access control inside the method**: Because no `allow*` gate runs automatically, access control is entirely the method's responsibility. Check `context.user` inside the method and throw when the caller doesn't qualify.
 
    ```javascript
    async reconcileUnsettled({ since }) {
-     if (!context.user || !context.user.roles.includes('admin')) {
-       throw new Error('Unauthorized');
-     }
+     if (!context.user?.id) throw new Error('Authentication required');
+     // role check example:
+     if (!context.user.roles?.includes('finance')) throw new Error('Forbidden');
      /* ... */
    }
    ```
 
-4. **Delegate to static Resource operations correctly.** The MCP-created instance context carries the authenticated user and a one-shot `authorize` flag:
-   - For the **first** delegated operation, pass `this.getContext()` directly — the `authorize` flag is consumed by that call:
-     ```javascript
-     const result = await Orders.get(target, this.getContext());
-     ```
-   - For **every subsequent** delegated operation, create a fresh `RequestTarget`, set `target.checkPermission = true` so authorization derives from `context.user`, and pass `this.getContext()`:
-     ```javascript
-     target.checkPermission = true;
-     const next = await Orders.get(target, this.getContext());
-     ```
-   - **Never** accept `checkPermission` from tool arguments or other client input.
+4. **Pass an armed context when delegating to static Resource operations**: The MCP-created instance context carries the authenticated user and a one-shot `authorize` flag. Use `this.getContext()` for the first delegated call:
+
+   ```javascript
+   const result = await Orders.get(target, this.getContext());
+   ```
+
+   For every subsequent delegated operation, set `target.checkPermission = true` on a `RequestTarget` so authorization derives from `context.user`, and pass `this.getContext()`:
+
+   ```javascript
+   target.checkPermission = true;
+   const next = await Orders.get(target, this.getContext());
+   ```
+
+5. **Never accept `checkPermission` from tool arguments or client input**: Always set `target.checkPermission` in server-side code only. Do not read it from the tool's input arguments or any other client-supplied data.
 
 #### Examples
 
-Full class with a custom MCP tool that guards access via `context.user`:
+Full class with a custom MCP tool that enforces authentication and delegates with proper context:
 
 ```javascript
 class Orders extends Tables.orders {
@@ -346,30 +355,26 @@ class Orders extends Tables.orders {
 	];
 
 	async reconcileUnsettled({ since }) {
-		// Reject anonymous or unauthorized callers — the MCP layer does not do this.
-		if (!context.user) {
-			throw new Error('Authentication required');
-		}
+		// Enforce auth — context.user may be empty for anonymous sessions
+		if (!context.user?.id) throw new Error('Authentication required');
 
-		// First delegated operation: use the one-shot authorize flag via this.getContext().
-		const target = { since };
+		// First delegated operation uses the one-shot authorize flag
+		const target = { checkPermission: true, since };
 		const unsettled = await Orders.get(target, this.getContext());
 
-		// Subsequent delegated operations: fresh RequestTarget with checkPermission = true.
-		const updateTarget = { id: unsettled.id };
-		updateTarget.checkPermission = true;
-		await Orders.update(updateTarget, this.getContext());
+		// Subsequent delegated operations set checkPermission server-side
+		target.checkPermission = true;
+		// ... further operations
 	}
 }
 ```
 
 #### Notes
 
-- `mcpTools` is a **static** array — declare it on the class, not on instances.
-- The `allow*` gates that protect auto-generated verb tools do **not** run for custom tools. All authorization logic must live inside the method.
-- `context.user` is the canonical way to identify the caller; it may be empty for `anonymous` sessions, so always check before trusting it.
-- Never derive `checkPermission` from client-supplied tool arguments — always set it explicitly in your method code.
-- If your custom tool performs expensive or repeated operations, consider applying [rate limiting](rate-limiting.md) or [durable quotas](durable-quotas.md) inside the method to prevent abuse by unauthenticated callers.
+- Unlike auto-generated verb tools, which are RBAC-filtered per user at `tools/list` time and enforce table permissions on call, custom `mcpTools` entries bypass all of that — the method runs for any caller, including `anonymous` sessions.
+- The `allow*` gates that protect standard verb operations do not apply to custom tools. All authorization logic must live inside the method itself, using `context.user`.
+- The one-shot `authorize` flag on the MCP-created context is consumed by the first static Resource operation. Set `target.checkPermission = true` for every subsequent call.
+- Consider applying [rate-limiting](rate-limiting.md) and [durable-quotas](durable-quotas.md) to custom tools that perform expensive or side-effecting operations, since no built-in throttling is applied automatically.
 
 ### 2.3 Custom MCP Prompts
 
@@ -517,79 +522,203 @@ Public docs server: the two-entry declaration above plus `mcp.application.mountP
 
 ## 4. Operations & Security
 
-### 4.1 Rate Limiting
+### 4.1 Rate Limiting MCP Tool Calls
 
-In-memory token buckets that bound `tools/call` throughput per profile.
-
-#### When to Use
-
-Use this skill when tuning MCP throughput, and **always** when a tool is exposed on a public or anonymous-accessible instance — the default limits alone do not stop session-cycling abuse.
-
-#### How It Works
-
-Four session-scoped limits ship with sensible defaults (per profile, configurable under `mcp.<profile>.rateLimit.*`):
-
-- `perToolPerSecond` / `perToolBurst` — sustained rate and burst per (session, tool).
-- `sessionConcurrency` — max in-flight calls per session.
-- `sessionPerSecond` — sustained rate per session across all tools.
-
-Limit hits return an `isError` tool result with `kind: 'rate_limited'` and a `scope` field (not a JSON-RPC error), so the calling LLM can see and back off.
-
-**Session buckets are evadable by anonymous clients**: `initialize → call → drop session → repeat` gets fresh buckets every loop. Two additions close that (5.2.0+):
-
-- `perClientPerSecond` / `perClientBurst` (default off) — a bucket keyed on **client identity** rather than session, surviving the cycling loop. Burst defaults to the sustained rate, floored at one whole token (a fractional rate like `0.1` = "6/minute" still admits its first call). Denials report `scope: 'per_client'`.
-- `identityHeader` — identity defaults to the client socket IP; deployments behind a reverse proxy can name a trusted header (typically `x-forwarded-for`, first value wins). **Only set this when the proxy strips or replaces the header on untrusted traffic** — a client-controlled identity header lets callers mint fresh identities per request and bypass the limit; Harper logs a startup warning when it is configured.
-
-All bucket state is in-memory per worker: it resets on restart and is not shared across workers. For durable, restart-surviving limits, see the [Durable Quotas](durable-quotas.md) skill.
-
-On Harper versions before 5.2.0 the `perClient*`/`identityHeader` keys are **accepted and silently ignored** — verify `serverInfo.version` and prove a denial once before trusting the limit (see [Enabling MCP](enabling-mcp.md)).
-
-#### Examples
-
-Public docs server with a cost-bearing `answer` tool — bound instantaneous abuse:
-
-```yaml
-mcp:
-  application:
-    mountPath: /mcp
-    rateLimit:
-      perClientPerSecond: 0.5 # 30/minute sustained per client
-      perClientBurst: 5
-```
-
-Behind a proxy that manages `X-Forwarded-For` correctly:
-
-```yaml
-mcp:
-  application:
-    rateLimit:
-      identityHeader: x-forwarded-for
-      perClientPerSecond: 0.5
-```
-
-### 4.2 Durable Quotas
-
-Persisted, restart-surviving cost controls for `tools/call`, registered as a plain function in your component code (5.2.0+).
+Instructions for the agent to configure per-tool, per-session, and per-client token-bucket rate limits on Harper MCP `tools/call` invocations.
 
 #### When to Use
 
-Use this skill when in-memory [rate limiting](rate-limiting.md) is not enough as a cost control — typically a public, unauthenticated, cost-bearing tool (an LLM-backed `answer`) where you need "N calls per identity per day" semantics that survive restarts and span workers.
+Apply this rule when configuring `mcp.<profile>.rateLimit.*` keys to throttle `tools/call` invocations. Use it when you need to protect a worker from runaway sessions, prevent session-cycling abuse via per-client buckets, or control the rate of new session creation. Also apply it when setting up client identity resolution behind a reverse proxy.
 
 #### How It Works
 
-1. **Register a handler function** with `server.setMcpQuotaHandler` at component load — the policy is a **function**, never an exposed Resource. It is opt-in: no handler registered means calls are allowed. The latest registration wins, so a reloaded component replaces the previous handler; pass `undefined` to clear it.
-2. **The handler is called before each admitted `tools/call`** with `{ identity, tool, user, profile, sessionId }` (`identity` is the client identity from the rate-limit layer — socket IP or trusted-header value — and may be `undefined`). Return `true` (or any truthy non-object) to allow, or `{ allowed: false, message?, retryAfterSeconds? }` to deny; denials surface as `isError` tool results with `kind: 'quota_exceeded'` plus your `message`/`retryAfterSeconds`.
-3. **Gate per profile in code.** The single handler receives `profile`, so branch on it (e.g. `if (profile !== 'application') return true`) rather than configuring per-profile hooks.
-4. **Ordering.** The handler runs _after_ the in-memory buckets admit the call, so rate-limited clients cannot spam a table-backed handler.
-5. **Fail-closed.** A handler that throws **denies** the call — the raw error goes to the server log only; the client sees a sanitized message. Cost protection that silently disables itself on a bug is worse than a hard failure. Harper calls the handler once per attempted tool call; whether you count on check or on success is your business.
-6. **Race-safety is your handler's business.** It can run concurrently for the same identity — within a worker (interleavings across your own `await`s) and across workers. A naive `get` → `put used+1` counter undercounts under concurrency and admits calls past the limit; make the read-modify-write atomic (a transaction that serializes conflicting writers, a compare-and-set retry loop, or a store with native atomic increments).
+1. **Understand the rate-limit response model**: When a token bucket is exhausted, `tools/call` returns `result.isError = true` with `kind: "rate_limited"` — not a JSON-RPC error — so the LLM can read the message and back off without tearing down the transport. The sole exception is `initialize` throttling, which returns HTTP `429`.
+
+2. **Configure per-tool throttling**: Set `mcp.<profile>.rateLimit.perToolPerSecond` to control the sustained refill rate of the per-tool bucket. Set `mcp.<profile>.rateLimit.perToolBurst` for burst capacity. Both apply per `(session, tool)` pair.
+
+   ```yaml
+   mcp.operations.rateLimit.perToolPerSecond: 10
+   mcp.operations.rateLimit.perToolBurst: 20
+   ```
+
+   Set either to `0` to disable that bucket.
+
+3. **Configure per-session throttling**: Use `mcp.<profile>.rateLimit.sessionPerSecond` to cap the combined rate across all tools for a single session — this catches sessions that spread calls across many distinct tools to dodge `perTool*` limits. Use `mcp.<profile>.rateLimit.sessionConcurrency` to cap in-flight `tools/call` invocations. Exceeding `sessionConcurrency` returns `kind: "rate_limited"` with `scope: "concurrency"`.
+
+   ```yaml
+   mcp.operations.rateLimit.sessionPerSecond: 100
+   mcp.operations.rateLimit.sessionConcurrency: 25
+   ```
+
+4. **Configure per-client throttling**: Use `mcp.<profile>.rateLimit.perClientPerSecond` to key rate limits on client identity rather than session. This survives the session-cycling pattern (`initialize` → call → drop → repeat). Denials return `kind: 'rate_limited'` with `scope: 'per_client'`. Default is `0` (disabled).
+
+   ```yaml
+   mcp.operations.rateLimit.perClientPerSecond: 5
+   mcp.operations.rateLimit.perClientBurst: 10
+   ```
+
+   If `perClientBurst` is unset, it defaults to the `perClientPerSecond` value, floored at `1`.
+
+5. **Configure session-creation throttling**: Use `mcp.<profile>.rateLimit.initializePerSecond` to limit how fast a client identity can open new sessions. This is **on by default** at `10`. A denied `initialize` gets HTTP `429` with a `Retry-After` header — there is no `kind: "rate_limited"` on an `initialize` denial.
+
+   ```yaml
+   mcp.operations.rateLimit.initializePerSecond: 10
+   mcp.operations.rateLimit.initializeBurst: 50
+   ```
+
+   Set `initializePerSecond` to `0` to disable. `Retry-After` is `ceil(1 / initializePerSecond)` seconds.
+
+6. **Resolve client identity behind a proxy**: By default, client identity is the socket IP. When Harper sits behind a reverse proxy, every socket IP is the proxy's — set `mcp.<profile>.rateLimit.identityHeader` to the name of the trusted header that carries the real client IP. Typically `x-forwarded-for`.
+
+   ```yaml
+   mcp.operations.rateLimit.identityHeader: x-forwarded-for
+   ```
+
+   **Only set this when the fronting proxy strips or replaces the header on untrusted traffic.** A client-controlled identity header lets callers mint fresh identities per request and bypass per-client limits entirely. Harper logs a startup warning when this key is configured.
+
+7. **Understand identity canonicalization**: Harper normalizes client identity before counting:
+   - An IPv4 address with a port, and an IPv4-mapped IPv6 address (`::ffff:192.0.2.1`), count as the plain IPv4 address.
+   - Any other IPv6 address counts as its `/64`.
+   - A request with no identity shares one bucket per profile.
+   - Past 100,000 tracked identities per profile and worker, new identities also share that bucket.
+
+8. **Know the state model**: All buckets are in-memory per worker. They do not survive a restart and are not shared across workers. For durable quotas that persist across restarts, see [durable-quotas.md](durable-quotas.md).
+
+##### Rate Limit Configuration Parameters
+
+| Key                   | Type        | Default (operations / application)  | Description                                         |
+| --------------------- | ----------- | ----------------------------------- | --------------------------------------------------- |
+| `perToolPerSecond`    | number ≥ 0  | `10` / `25`                         | Sustained per-tool refill rate                      |
+| `perToolBurst`        | number ≥ 0  | `20` / `50`                         | Per-tool burst capacity                             |
+| `sessionConcurrency`  | integer ≥ 0 | `25` / `50`                         | Max in-flight `tools/call` per session              |
+| `sessionPerSecond`    | number ≥ 0  | `100` / `200`                       | Sustained rate across all tools per session         |
+| `perClientPerSecond`  | number ≥ 0  | `0` (disabled)                      | Sustained rate per client identity                  |
+| `perClientBurst`      | number ≥ 0  | `perClientPerSecond` floored at `1` | Per-client burst capacity                           |
+| `initializePerSecond` | number ≥ 0  | `10`                                | Sustained session-creation rate per client identity |
+| `initializeBurst`     | number ≥ 1  | `50`                                | Burst capacity for session creation                 |
+| `identityHeader`      | string      | unset (socket IP)                   | Header name supplying client identity               |
+
+Every numeric key accepts a quoted number (`"0.5"`) as well as a plain number.
 
 #### Examples
 
-Persisted per-identity counter backed by an **internal** table (schema + registration):
+**Full rate-limit config for the operations profile with proxy identity:**
+
+```yaml
+mcp.operations.rateLimit.perToolPerSecond: 10
+mcp.operations.rateLimit.perToolBurst: 20
+mcp.operations.rateLimit.sessionPerSecond: 100
+mcp.operations.rateLimit.sessionConcurrency: 25
+mcp.operations.rateLimit.perClientPerSecond: 5
+mcp.operations.rateLimit.perClientBurst: 10
+mcp.operations.rateLimit.initializePerSecond: 10
+mcp.operations.rateLimit.initializeBurst: 50
+mcp.operations.rateLimit.identityHeader: x-forwarded-for
+```
+
+**Low-frequency per-client limit (6 calls per minute):**
+
+```yaml
+mcp.operations.rateLimit.perClientPerSecond: '0.1'
+# perClientBurst defaults to 1 (floored from 0.1)
+```
+
+**Denied `initialize` response (HTTP 429):**
+
+```json
+{
+	"jsonrpc": "2.0",
+	"id": 1,
+	"error": {
+		"code": -32600,
+		"message": "MCP initialize rate limit reached; back off and try again"
+	}
+}
+```
+
+**Typical `rate_limited` tool result (non-initialize):**
+
+```json
+{
+	"result": {
+		"isError": true,
+		"kind": "rate_limited"
+	}
+}
+```
+
+#### Notes
+
+- `rate_limited` results are returned as tool results, not JSON-RPC errors, so the LLM can handle them gracefully without transport teardown.
+- `perClientPerSecond` is disabled by default (`0`). Enabling it is the primary defense against session-cycling evasion.
+- `identityHeader` is typically `x-forwarded-for` in proxy deployments, but must only be set when the proxy enforces it — otherwise clients can spoof identities and bypass per-client limits entirely.
+- For quotas that must survive restarts or be shared across workers, see [durable-quotas.md](durable-quotas.md).
+
+### 4.2 Durable Quotas for MCP Tools
+
+Instructions for the agent to implement operator-pluggable durable quota enforcement for `tools/call` via `server.setMcpQuotaHandler`, backed by an internal table with a race-safe counter pattern.
+
+#### When to Use
+
+Apply this rule when you need persistent, cross-restart quota enforcement for cost-bearing MCP tools (such as LLM-backed operations) that in-memory rate limiting cannot provide. Use this when per-identity call budgets must survive worker restarts or span multiple workers. See [rate-limiting.md](rate-limiting.md) for in-memory bucket rate limiting, which complements but does not replace durable quotas.
+
+#### How It Works
+
+1. **Define an internal counter table**: Create a `@table` type with no `@export` directive so it is invisible to every transport. Clients cannot read or reset it.
+
+   ```graphql
+   # schema.graphql
+   type QuotaCounter @table {
+   	id: ID @primaryKey
+   	used: Int
+   }
+   ```
+
+2. **Export only the cost-bearing tool resource**: The public surface is the exported `Resource` class. The quota policy is never itself an exposed resource.
+
+   ```javascript
+   export class Answerer extends Resource {
+   	static mcpTools = [{ name: 'answer', description: 'Answer a question', method: 'doAnswer' }];
+   	async doAnswer(args) {
+   		return { answered: args?.q ?? '' };
+   	}
+   }
+   ```
+
+3. **Register the quota handler with `server.setMcpQuotaHandler`**: Call this once in `resources.js`. The handler receives `{ identity, tool, user, profile, sessionId }` before each admitted `tools/call`.
+   - Return `true` (or any truthy non-object) to allow the call.
+   - Return `{ allowed: false, message?, retryAfterSeconds? }` to deny. Denials surface as an `isError` tool result with `kind: 'quota_exceeded'` plus your `message` and `retryAfterSeconds`.
+   - Pass `undefined` to clear the handler.
+   - Registration is opt-in: no handler means all calls are allowed.
+
+   ```javascript
+   const DAILY_LIMIT = 100;
+
+   server.setMcpQuotaHandler(async ({ identity, tool, user, profile, sessionId }) => {
+   	if (profile !== 'application') return true; // gate per profile in code
+   	const id = identity ?? 'unknown';
+   	const existing = await tables.QuotaCounter.get(id);
+   	const used = (existing?.used ?? 0) + 1;
+   	await tables.QuotaCounter.put({ id, used });
+   	if (used > DAILY_LIMIT) {
+   		return { allowed: false, message: 'daily quota reached', retryAfterSeconds: 3600 };
+   	}
+   	return true;
+   });
+   ```
+
+4. **Keep the storage table unexported**: Because the policy is a plain function and not a Resource, it exposes no `update_/delete_` MCP tools or REST surface — unlike an exported class, whose inherited CRUD would let a permitted client reset its own counter. Keep the storage table unexported (no `@export`), as above, so it stays off every transport.
+
+5. **Make the read-modify-write atomic for production**: The naive `get` → increment → `put` pattern above can undercount under concurrency. The handler may run concurrently for the same identity — both within a worker (interleaving across `await` boundaries) and across workers. Use a transaction that serializes conflicting writers, a compare-and-set retry loop, or a store with native atomic increments to make the read-modify-write safe.
+
+6. **Rely on Fail-closed semantics**: If the handler throws, Harper **denies** the call. The raw error goes to the server log only; the client receives a sanitized message. Do not suppress exceptions — a quota handler that silently disables itself on a bug provides no cost protection.
+
+#### Examples
+
+Full end-to-end setup in `resources.js` with an internal counter table:
 
 ```graphql
-# schema.graphql — INTERNAL counter. No @export, so no client can read or reset it.
+# schema.graphql — internal only, no @export
 type QuotaCounter @table {
 	id: ID @primaryKey
 	used: Int
@@ -600,7 +729,6 @@ type QuotaCounter @table {
 // resources.js
 const DAILY_LIMIT = 100;
 
-// The cost-bearing tool clients call (exported — this is the public surface).
 export class Answerer extends Resource {
 	static mcpTools = [{ name: 'answer', description: 'Answer a question', method: 'doAnswer' }];
 	async doAnswer(args) {
@@ -608,12 +736,9 @@ export class Answerer extends Resource {
 	}
 }
 
-// Register the durable quota policy as a function, backed by the internal counter table.
 server.setMcpQuotaHandler(async ({ identity, tool, user, profile, sessionId }) => {
-	if (profile !== 'application') return true; // gate per profile in code
+	if (profile !== 'application') return true;
 	const id = identity ?? 'unknown';
-	// NOTE: naive get-then-put shown for shape; production code must make this
-	// read-modify-write atomic (see Race-safety above).
 	const existing = await tables.QuotaCounter.get(id);
 	const used = (existing?.used ?? 0) + 1;
 	await tables.QuotaCounter.put({ id, used });
@@ -624,9 +749,20 @@ server.setMcpQuotaHandler(async ({ identity, tool, user, profile, sessionId }) =
 });
 ```
 
-Because the policy is a plain function and not a Resource, it exposes no `update_/delete_` MCP tools or REST surface — unlike an exported class, whose inherited CRUD would let a permitted client reset its own counter. Keep the storage table **unexported** (no `@export`) so it stays off every transport.
+#### Notes
 
-Also verify the handler actually runs (call the tool past the limit once): on Harper versions before 5.2.0 `server.setMcpQuotaHandler` is unavailable — see [Enabling MCP](enabling-mcp.md).
+- `identity` may be `undefined` when no socket IP or header value is available. `sessionId` is `undefined` on a stateless application profile. Guard both.
+- The handler runs **after** in-memory buckets admit the call, so rate-limited clients cannot spam a table-backed handler.
+- The latest `setMcpQuotaHandler` registration wins; a reloaded component replaces the previous handler. Because a single handler receives `profile`, gate operations and application profiles in code rather than registering multiple handlers.
+- Never export the backing table (`@export`). An exported class inherits CRUD tools that would let a permitted client reset its own counter.
+- Counting strategy (increment on check vs. on success) is the handler's responsibility — Harper calls the handler once per attempted tool call.
+
+| Return value                                       | Effect                                                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------------- |
+| `true` (or truthy non-object)                      | Call is allowed                                                            |
+| `{ allowed: false, message?, retryAfterSeconds? }` | Call is denied; client sees `isError` result with `kind: 'quota_exceeded'` |
+| Handler throws                                     | Fail-closed: call is denied; raw error logged server-side only             |
+| `undefined` passed to `setMcpQuotaHandler`         | Clears the handler; all calls allowed                                      |
 
 ### 4.3 Security Posture
 

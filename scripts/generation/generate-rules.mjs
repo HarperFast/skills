@@ -22,6 +22,10 @@
 //                      AGENTS.md and the SKILL.md index are still reassembled from
 //                      the on-disk rule bodies, so the result is committable.
 //   --force            Regenerate even if the input hash is unchanged.
+//   --assemble-only    Skip regeneration entirely (no docs checkout, no model
+//                      calls). Only re-applies each rule's manifest-driven
+//                      "Instead of" line, formats, and reassembles AGENTS.md
+//                      and the SKILL.md index. Use after editing `replaces`.
 //   --report <file>    Write a JSON report of this run: rules regenerated,
 //                      rules repaired (and what was restored), and rules held
 //                      back (and what they still lacked). The auto-sync
@@ -60,6 +64,7 @@ import {
 	regenerateFaithfully,
 } from './lib/regenerate.mjs';
 import { bodyAtHead } from './lib/retention.mjs';
+import { formatterError, oxfmtString } from './lib/format.ts';
 import {
 	assembleAgentsMd,
 	assembleSkillIndex,
@@ -69,6 +74,8 @@ import {
 	frontmatterProblems,
 	SKILL_INDEX_BEGIN,
 	SKILL_INDEX_END,
+	stripInsteadOf,
+	withInsteadOf,
 } from './lib/render.mjs';
 
 function parseArgs(argv) {
@@ -76,6 +83,7 @@ function parseArgs(argv) {
 		docsPath: process.env.DOCS_PATH || '../documentation',
 		rule: null,
 		force: false,
+		assembleOnly: false,
 		report: null,
 	};
 	for (let i = 0; i < argv.length; i++) {
@@ -83,6 +91,7 @@ function parseArgs(argv) {
 		if (a === '--docs-path') args.docsPath = argv[++i];
 		else if (a === '--rule') args.rule = argv[++i];
 		else if (a === '--force') args.force = true;
+		else if (a === '--assemble-only') args.assembleOnly = true;
 		else if (a === '--report') args.report = argv[++i];
 		else throw new Error(`Unknown argument: ${a}`);
 	}
@@ -120,7 +129,7 @@ async function readExisting(filePath) {
 		throw err;
 	}
 	const { data } = matter(raw);
-	return { frontmatter: data, meta: data?.metadata ?? null, body: bodyOf(raw) };
+	return { raw, frontmatter: data, meta: data?.metadata ?? null, body: bodyOf(raw) };
 }
 
 // Capped so one rule cannot bury the log; --report carries every entry.
@@ -194,7 +203,7 @@ async function run(args, report) {
 
 		if (args.rule && rules.length > 0) ruleMatched = true;
 
-		for (const entry of rules) {
+		for (const entry of args.assembleOnly ? [] : rules) {
 			const filePath = path.join(rulesDir, `${entry.rule}.md`);
 
 			if (entry.mode === 'synthesized') {
@@ -248,21 +257,67 @@ async function run(args, report) {
 				continue;
 			}
 
-			// Produce the body.
+			// Produce the body. A generated rule's file is rendered while it is
+			// checked, and written as checked.
+			const frontmatter = buildFrontmatter(entry, { sourceCommit: docsSha, inputHash });
 			let body;
+			let renderedFile;
 			if (entry.mode === 'direct') {
 				body = sourceContent;
 			} else if (entry.mode === 'generate') {
 				// The same baseline validate-generated compares against.
-				const previousBody = bodyAtHead(
+				// The Instead-of line is rendered, not generated, so it is not part of
+				// the baseline the model's body is compared against.
+				const committedBody = bodyAtHead(
 					path.posix.join(skill.dir, skill.rulesDir, `${entry.rule}.md`),
 				);
+				const previousBody = committedBody === null ? null : stripInsteadOf(committedBody);
 				const checks = {
 					previousBody,
 					source: sourceContent,
 					mustCover: entry.must_cover,
 					allowDropped: entry.allow_dropped,
 				};
+				// A body is checked as validate-generated reads it: from the whole
+				// rule file, composed and formatted until composing it again changes
+				// nothing, since oxfmt can rewrite a line into an Instead-of line the
+				// next composition strips. The checked file is the one written.
+				const renderings = new Map();
+				const composeAndFormat = (fileFrontmatter, text) => {
+					try {
+						return oxfmtString(
+							composeRuleFile(fileFrontmatter, text, { replaces: entry.replaces }),
+						);
+					} catch (err) {
+						throw new StopRun(
+							`${entry.rule}: formatting the rule file failed: ${formatterError(err)}`,
+							{ skill: skill.dir, rule: entry.rule },
+						);
+					}
+				};
+				const render = (fileFrontmatter, candidate) => {
+					let file = composeAndFormat(fileFrontmatter, candidate);
+					for (let pass = 0; ; pass++) {
+						const content = matter(file).content;
+						const composed = composeRuleFile(fileFrontmatter, content, {
+							replaces: entry.replaces,
+						});
+						if (composed === file) break;
+						const again = composeAndFormat(fileFrontmatter, content);
+						if (again === file) break;
+						if (pass === 2) {
+							throw new StopRun(`${entry.rule}: the rule file does not settle under formatting`, {
+								skill: skill.dir,
+								rule: entry.rule,
+							});
+						}
+						file = again;
+					}
+					const rendered = matter(file).content.trim();
+					renderings.set(rendered, file);
+					return rendered;
+				};
+				const asWritten = (candidate) => render(frontmatter, candidate);
 				const outcome = await regenerateFaithfully({
 					conversation: ruleConversation({
 						rule: entry.rule,
@@ -273,6 +328,7 @@ async function run(args, report) {
 					}),
 					...checks,
 					maxRepairs: repairLimit,
+					format: asWritten,
 				});
 				totalUsage.input += outcome.usage.input_tokens;
 				totalUsage.output += outcome.usage.output_tokens;
@@ -289,8 +345,9 @@ async function run(args, report) {
 					// Holding back keeps the file on disk, so it is only safe when
 					// that file passes everything validate-generated checks.
 					if (!existing) throw new StopRun(`${entry.rule}: ${reason}`, where);
+					const keptBody = render(existing.frontmatter, existing.body);
 					const keptProblems = {
-						...checkBody({ body: existing.body, ...checks }),
+						...checkBody({ body: keptBody, ...checks }),
 						frontmatter: frontmatterProblems(entry, existing.frontmatter),
 					};
 					if (hasProblems(keptProblems)) {
@@ -300,6 +357,14 @@ async function run(args, report) {
 							where,
 						);
 					}
+					// Keep it as checked: the later sweep and format pass cannot always
+					// reach the same file from one that is not yet settled.
+					const keptFile = renderings.get(keptBody);
+					const onDisk = await fs.readFile(filePath, 'utf-8');
+					if (onDisk !== existing.raw) {
+						throw new StopRun(`${entry.rule}: the rule file changed on disk during the run`, where);
+					}
+					if (keptFile !== onDisk) await fs.writeFile(filePath, keptFile, 'utf-8');
 					console.warn(
 						`⚠ ${entry.rule}: held back, existing body kept — ` +
 							`after ${outcome.repairs} repair(s), ${reason}`,
@@ -314,6 +379,7 @@ async function run(args, report) {
 					continue;
 				}
 				body = outcome.body;
+				renderedFile = renderings.get(outcome.body);
 				if (outcome.repairs > 0) {
 					const fixes = [
 						outcome.restored.length && `restored ${listForLog(outcome.restored)}`,
@@ -338,8 +404,11 @@ async function run(args, report) {
 				});
 			}
 
-			const frontmatter = buildFrontmatter(entry, { sourceCommit: docsSha, inputHash });
-			await fs.writeFile(filePath, composeRuleFile(frontmatter, body), 'utf-8');
+			await fs.writeFile(
+				filePath,
+				renderedFile ?? composeRuleFile(frontmatter, body, { replaces: entry.replaces }),
+				'utf-8',
+			);
 			console.log(`✓ ${entry.rule} (${entry.mode})`);
 			report.regenerated.push({ skill: skill.dir, rule: entry.rule });
 			changed++;
@@ -354,6 +423,54 @@ async function run(args, report) {
 	if (args.rule && !ruleMatched) {
 		const manifests = SKILLS.map((s) => path.join(s.dir, s.manifestFile)).join(', ');
 		throw new StopRun(`Rule "${args.rule}" not found in any manifest (${manifests})`);
+	}
+
+	// Apply each rule's manifest-driven "Instead of" line to its file. This is
+	// deterministic and runs for every mode and every rule (including unchanged,
+	// held-back, and synthesized ones), so the line never depends on whether the
+	// model rewrote the body this run.
+	for (const skill of SKILLS) {
+		const manifest = skill.__manifest ?? (await loadManifest(skill));
+		const rulesDir = path.join(process.cwd(), skill.dir, skill.rulesDir);
+		for (const entry of manifest.rules) {
+			const filePath = path.join(rulesDir, `${entry.rule}.md`);
+			let raw;
+			try {
+				raw = await fs.readFile(filePath, 'utf-8');
+			} catch (err) {
+				if (err.code === 'ENOENT') {
+					throw new StopRun(
+						`${entry.rule}: rule file is missing (${filePath}); add it or remove the rule from the manifest`,
+						{
+							skill: skill.dir,
+							rule: entry.rule,
+						},
+					);
+				}
+				throw err;
+			}
+			const { data, content } = matter(raw);
+			// Rewrite only when the body changes, so frontmatter is never reflowed.
+			// A line oxfmt already rewrote (a doubled space) is in sync.
+			const expected = withInsteadOf(content, entry.replaces);
+			let formatted = expected;
+			if (content.trim() !== expected) {
+				try {
+					formatted = oxfmtString(expected).trim();
+				} catch (err) {
+					throw new StopRun(
+						`${entry.rule}: formatting the rule file failed: ${formatterError(err)}`,
+						{
+							skill: skill.dir,
+							rule: entry.rule,
+						},
+					);
+				}
+			}
+			if (content.trim() !== expected && content.trim() !== formatted) {
+				await fs.writeFile(filePath, composeRuleFile(data, content, { replaces: entry.replaces }));
+			}
+		}
 	}
 
 	// Format the generated rule files first, so AGENTS.md is assembled from the

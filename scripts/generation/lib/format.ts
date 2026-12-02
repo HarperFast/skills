@@ -8,7 +8,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { execFileSync } from 'node:child_process';
 
-export function oxfmtString(content) {
+export function oxfmtString(content: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxfmt-string-'));
 	const tmp = path.join(dir, 'content.md');
 	try {

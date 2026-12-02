@@ -211,6 +211,55 @@ test('a fact that formatting splits is repaired before the rule is written', asy
 	}
 });
 
+test('a kept file is checked as the run leaves it, formatted', async () => {
+	const fragment = "ssr: { external: ['harper'] }";
+	const facts = `${FULL} Keep \`${fragment}\`.`;
+	const root = scaffold({ source: `${SOURCE} Keep \`${fragment}\`.`, facts });
+	try {
+		// The working copy keeps the fact only in a fence the formatter splits.
+		const fenced = `${body('Kept', FULL)}\n\n\`\`\`js\n${fragment}\n\`\`\`\n`;
+		const keptPath = rulePath(root, 'kept');
+		const raw = fs.readFileSync(keptPath, 'utf-8');
+		fs.writeFileSync(keptPath, raw.slice(0, raw.indexOf('\n# ') + 1) + fenced);
+
+		const { status, output, report } = await generate(root, {
+			kept: [fenced, fenced, fenced],
+			fixed: [body('Fixed', facts)],
+		});
+		assert.equal(status, 1, output);
+		assert.equal(report.stoppedOn.rule, 'kept');
+		assert.match(report.stoppedOn.reason, /cannot be kept instead/);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test('an anchor only the unformatted Instead-of line carries is repaired', async () => {
+	const root = scaffold();
+	try {
+		// oxfmt collapses the doubled space in the rendered line.
+		const spaced = 'Google  Cloud';
+		const manifestPath = path.join(root, 'harper-best-practices/rules.manifest.yaml');
+		const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf-8'));
+		const fixed = manifest.rules.find((rule) => rule.rule === 'fixed');
+		fixed.replaces = [spaced];
+		fixed.must_cover = [spaced];
+		fs.writeFileSync(manifestPath, yaml.dump(manifest));
+
+		const { status, output, calls } = await generate(root, {
+			kept: [body('Kept', FULL)],
+			fixed: [body('Fixed', FULL), body('Fixed', `${FULL} Replaces \`${spaced}\`.`)],
+		});
+		assert.equal(status, 0, output);
+		assert.deepEqual(calls, { kept: 1, fixed: 2 });
+
+		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
+		assert.equal(validation.status, 0, validation.output);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test('a model error stops the run, and the report still names the rule', async () => {
 	const root = scaffold();
 	try {

@@ -8,6 +8,12 @@ import path from 'node:path';
 import process from 'node:process';
 import { execFileSync } from 'node:child_process';
 
+// oxfmt's own message, capped so it fits a failure report.
+export function formatterError(err: { stderr?: unknown; message: string }): string {
+	const text = String(err.stderr ?? '').trim() || err.message;
+	return text.length > 2000 ? `${text.slice(0, 2000)} …(truncated)` : text;
+}
+
 export function oxfmtString(content: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oxfmt-string-'));
 	const tmp = path.join(dir, 'content.md');

@@ -64,7 +64,7 @@ import {
 	regenerateFaithfully,
 } from './lib/regenerate.mjs';
 import { bodyAtHead } from './lib/retention.mjs';
-import { oxfmtString } from './lib/format.ts';
+import { formatterError, oxfmtString } from './lib/format.ts';
 import {
 	assembleAgentsMd,
 	assembleSkillIndex,
@@ -96,12 +96,6 @@ function parseArgs(argv) {
 		else throw new Error(`Unknown argument: ${a}`);
 	}
 	return args;
-}
-
-// oxfmt's own message, capped so it fits a failure report.
-function formatterError(err) {
-	const text = err.stderr?.toString().trim() || err.message;
-	return text.length > 2000 ? `${text.slice(0, 2000)} …(truncated)` : text;
 }
 
 function resolveDocsSha(docsRepoPath) {
@@ -285,9 +279,9 @@ async function run(args, report) {
 					allowDropped: entry.allow_dropped,
 				};
 				// A body is checked as validate-generated reads it: from the whole
-				// rule file, composed and formatted until another pass changes
-				// nothing (oxfmt can turn a model's `__Instead of:__` line into one
-				// the next composition strips). The accepted file is written as is.
+				// rule file, composed and formatted until composing it again changes
+				// nothing, since oxfmt can rewrite a line into an Instead-of line the
+				// next composition strips. The checked file is the one written.
 				const renderings = new Map();
 				const composeAndFormat = (fileFrontmatter, text) => {
 					try {
@@ -304,7 +298,12 @@ async function run(args, report) {
 				const render = (fileFrontmatter, candidate) => {
 					let file = composeAndFormat(fileFrontmatter, candidate);
 					for (let pass = 0; ; pass++) {
-						const again = composeAndFormat(fileFrontmatter, matter(file).content);
+						const content = matter(file).content;
+						const composed = composeRuleFile(fileFrontmatter, content, {
+							replaces: entry.replaces,
+						});
+						if (composed === file) break;
+						const again = composeAndFormat(fileFrontmatter, content);
 						if (again === file) break;
 						if (pass === 2) {
 							throw new StopRun(`${entry.rule}: the rule file does not settle under formatting`, {
@@ -346,9 +345,9 @@ async function run(args, report) {
 					// Holding back keeps the file on disk, so it is only safe when
 					// that file passes everything validate-generated checks.
 					if (!existing) throw new StopRun(`${entry.rule}: ${reason}`, where);
-					// Checked as the run leaves it: composed and formatted too.
+					const keptBody = render(existing.frontmatter, existing.body);
 					const keptProblems = {
-						...checkBody({ body: render(existing.frontmatter, existing.body), ...checks }),
+						...checkBody({ body: keptBody, ...checks }),
 						frontmatter: frontmatterProblems(entry, existing.frontmatter),
 					};
 					if (hasProblems(keptProblems)) {
@@ -357,6 +356,12 @@ async function run(args, report) {
 								describeProblems(keptProblems),
 							where,
 						);
+					}
+					// Keep it as checked: the later sweep and format pass cannot always
+					// reach the same file from one that is not yet settled.
+					const keptFile = renderings.get(keptBody);
+					if (keptFile !== (await fs.readFile(filePath, 'utf-8'))) {
+						await fs.writeFile(filePath, keptFile, 'utf-8');
 					}
 					console.warn(
 						`⚠ ${entry.rule}: held back, existing body kept — ` +

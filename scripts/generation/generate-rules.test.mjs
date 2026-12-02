@@ -260,6 +260,31 @@ test('an anchor only the unformatted Instead-of line carries is repaired', async
 	}
 });
 
+test('a fact only a model-written __Instead of:__ line carries is repaired', async () => {
+	const root = scaffold();
+	try {
+		const manifestPath = path.join(root, 'harper-best-practices/rules.manifest.yaml');
+		const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf-8'));
+		manifest.rules.find((rule) => rule.rule === 'fixed').replaces = ['hand-rolled clients'];
+		fs.writeFileSync(manifestPath, yaml.dump(manifest));
+
+		const { status, output, calls } = await generate(root, {
+			kept: [body('Kept', FULL)],
+			fixed: [
+				`${body('Fixed', LOSSY)}\n\n__Instead of:__ calling \`beta()\` by hand.\n`,
+				body('Fixed', FULL),
+			],
+		});
+		assert.equal(status, 0, output);
+		assert.deepEqual(calls, { kept: 1, fixed: 2 });
+
+		const validation = await run(VALIDATE, ['--docs-path', path.join(root, 'docs')], { cwd: root });
+		assert.equal(validation.status, 0, validation.output);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test('a model error stops the run, and the report still names the rule', async () => {
 	const root = scaffold();
 	try {

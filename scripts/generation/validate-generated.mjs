@@ -236,7 +236,16 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 		// leaves it: oxfmt can rewrite the line, such as a doubled space.
 		const expected = withInsteadOf(body, entry.replaces);
 		const actual = body.replace(/\r\n/g, '\n');
-		if (actual !== expected && actual !== oxfmtString(expected).trim()) {
+		let formatted = expected;
+		if (actual !== expected) {
+			try {
+				formatted = oxfmtString(expected).trim();
+			} catch (err) {
+				errors.push(`${where}: could not format the expected "Instead of" line: ${err.message}`);
+				continue;
+			}
+		}
+		if (actual !== expected && actual !== formatted) {
 			errors.push(
 				`${where}: "Instead of" line is out of sync with manifest \`replaces\` ` +
 					`(run \`npm run assemble\`)`,

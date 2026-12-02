@@ -98,6 +98,12 @@ function parseArgs(argv) {
 	return args;
 }
 
+// oxfmt's own message, capped so it fits a failure report.
+function formatterError(err) {
+	const text = err.stderr?.toString().trim() || err.message;
+	return text.length > 2000 ? `${text.slice(0, 2000)} …(truncated)` : text;
+}
+
 function resolveDocsSha(docsRepoPath) {
 	if (process.env.DOCS_SHA) return process.env.DOCS_SHA;
 	try {
@@ -279,20 +285,34 @@ async function run(args, report) {
 					allowDropped: entry.allow_dropped,
 				};
 				// A body is checked as validate-generated reads it: from the whole
-				// rule file, composed and formatted. Each rendering is kept, so the
-				// accepted body's file is written byte for byte.
+				// rule file, composed and formatted until another pass changes
+				// nothing (oxfmt can turn a model's `__Instead of:__` line into one
+				// the next composition strips). The accepted file is written as is.
 				const renderings = new Map();
-				const render = (fileFrontmatter, candidate) => {
-					let file;
+				const composeAndFormat = (fileFrontmatter, text) => {
 					try {
-						file = oxfmtString(
-							composeRuleFile(fileFrontmatter, candidate, { replaces: entry.replaces }),
+						return oxfmtString(
+							composeRuleFile(fileFrontmatter, text, { replaces: entry.replaces }),
 						);
 					} catch (err) {
 						throw new StopRun(
-							`${entry.rule}: formatting the rule file failed: ${err.stderr?.toString().trim() || err.message}`,
+							`${entry.rule}: formatting the rule file failed: ${formatterError(err)}`,
 							{ skill: skill.dir, rule: entry.rule },
 						);
+					}
+				};
+				const render = (fileFrontmatter, candidate) => {
+					let file = composeAndFormat(fileFrontmatter, candidate);
+					for (let pass = 0; ; pass++) {
+						const again = composeAndFormat(fileFrontmatter, matter(file).content);
+						if (again === file) break;
+						if (pass === 2) {
+							throw new StopRun(`${entry.rule}: the rule file does not settle under formatting`, {
+								skill: skill.dir,
+								rule: entry.rule,
+							});
+						}
+						file = again;
 					}
 					const rendered = matter(file).content.trim();
 					renderings.set(rendered, file);
@@ -424,7 +444,9 @@ async function run(args, report) {
 			}
 			const { data, content } = matter(raw);
 			// Rewrite only when the body changes, so frontmatter is never reflowed.
-			if (content.trim() !== withInsteadOf(content, entry.replaces)) {
+			// A line oxfmt already rewrote (a doubled space) is in sync.
+			const expected = withInsteadOf(content, entry.replaces);
+			if (content.trim() !== expected && content.trim() !== oxfmtString(expected).trim()) {
 				await fs.writeFile(filePath, composeRuleFile(data, content, { replaces: entry.replaces }));
 			}
 		}

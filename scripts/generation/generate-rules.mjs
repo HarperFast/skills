@@ -64,7 +64,7 @@ import {
 	regenerateFaithfully,
 } from './lib/regenerate.mjs';
 import { bodyAtHead } from './lib/retention.mjs';
-import { oxfmtString } from './lib/format.mjs';
+import { oxfmtString } from './lib/format.ts';
 import {
 	assembleAgentsMd,
 	assembleSkillIndex,
@@ -257,8 +257,11 @@ async function run(args, report) {
 				continue;
 			}
 
-			// Produce the body.
+			// Produce the body. A generated rule's file is rendered while it is
+			// checked, and written as checked.
+			const frontmatter = buildFrontmatter(entry, { sourceCommit: docsSha, inputHash });
 			let body;
+			let renderedFile;
 			if (entry.mode === 'direct') {
 				body = sourceContent;
 			} else if (entry.mode === 'generate') {
@@ -275,22 +278,27 @@ async function run(args, report) {
 					mustCover: entry.must_cover,
 					allowDropped: entry.allow_dropped,
 				};
-				// Checked as written. composeRuleFile applies the Instead-of line
-				// again, which also strips one the formatter only now recognizes.
-				const asWritten = (candidate) => {
+				// A body is checked as validate-generated reads it: from the whole
+				// rule file, composed and formatted. Each rendering is kept, so the
+				// accepted body's file is written byte for byte.
+				const renderings = new Map();
+				const render = (fileFrontmatter, candidate) => {
+					let file;
 					try {
-						const formatted = oxfmtString(withInsteadOf(candidate, entry.replaces));
-						return withInsteadOf(formatted, entry.replaces).trim();
+						file = oxfmtString(
+							composeRuleFile(fileFrontmatter, candidate, { replaces: entry.replaces }),
+						);
 					} catch (err) {
 						throw new StopRun(
-							`${entry.rule}: formatting the body failed: ${err.stderr?.toString().trim() || err.message}`,
-							{
-								skill: skill.dir,
-								rule: entry.rule,
-							},
+							`${entry.rule}: formatting the rule file failed: ${err.stderr?.toString().trim() || err.message}`,
+							{ skill: skill.dir, rule: entry.rule },
 						);
 					}
+					const rendered = matter(file).content.trim();
+					renderings.set(rendered, file);
+					return rendered;
 				};
+				const asWritten = (candidate) => render(frontmatter, candidate);
 				const outcome = await regenerateFaithfully({
 					conversation: ruleConversation({
 						rule: entry.rule,
@@ -318,8 +326,9 @@ async function run(args, report) {
 					// Holding back keeps the file on disk, so it is only safe when
 					// that file passes everything validate-generated checks.
 					if (!existing) throw new StopRun(`${entry.rule}: ${reason}`, where);
+					// Checked as the run leaves it: composed and formatted too.
 					const keptProblems = {
-						...checkBody({ body: stripInsteadOf(existing.body), ...checks }),
+						...checkBody({ body: render(existing.frontmatter, existing.body), ...checks }),
 						frontmatter: frontmatterProblems(entry, existing.frontmatter),
 					};
 					if (hasProblems(keptProblems)) {
@@ -343,6 +352,7 @@ async function run(args, report) {
 					continue;
 				}
 				body = outcome.body;
+				renderedFile = renderings.get(outcome.body);
 				if (outcome.repairs > 0) {
 					const fixes = [
 						outcome.restored.length && `restored ${listForLog(outcome.restored)}`,
@@ -367,10 +377,9 @@ async function run(args, report) {
 				});
 			}
 
-			const frontmatter = buildFrontmatter(entry, { sourceCommit: docsSha, inputHash });
 			await fs.writeFile(
 				filePath,
-				composeRuleFile(frontmatter, body, { replaces: entry.replaces }),
+				renderedFile ?? composeRuleFile(frontmatter, body, { replaces: entry.replaces }),
 				'utf-8',
 			);
 			console.log(`✓ ${entry.rule} (${entry.mode})`);

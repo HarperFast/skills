@@ -50,7 +50,7 @@ import {
 } from './lib/render.mjs';
 import { bodyAtHead, droppedFacts, missingAnchors } from './lib/retention.mjs';
 import { hasLeakedMdx, MIN_GENERATED_BODY_CHARS } from './lib/body-checks.mjs';
-import { oxfmtString } from './lib/format.mjs';
+import { oxfmtString } from './lib/format.ts';
 
 function parseArgs(argv) {
 	const args = { docsPath: process.env.DOCS_PATH || null };
@@ -232,8 +232,11 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 		if (!isPlainObject(meta)) continue;
 
 		// The Instead-of line is rendered from `replaces`; the file must carry
-		// exactly that (present when listed, absent when not).
-		if (body.replace(/\r\n/g, '\n') !== withInsteadOf(body, entry.replaces)) {
+		// exactly that (present when listed, absent when not), as the formatter
+		// leaves it: oxfmt can rewrite the line, such as a doubled space.
+		const expected = withInsteadOf(body, entry.replaces);
+		const actual = body.replace(/\r\n/g, '\n');
+		if (actual !== expected && actual !== oxfmtString(expected).trim()) {
 			errors.push(
 				`${where}: "Instead of" line is out of sync with manifest \`replaces\` ` +
 					`(run \`npm run assemble\`)`,

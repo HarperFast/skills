@@ -129,7 +129,7 @@ async function readExisting(filePath) {
 		throw err;
 	}
 	const { data } = matter(raw);
-	return { frontmatter: data, meta: data?.metadata ?? null, body: bodyOf(raw) };
+	return { raw, frontmatter: data, meta: data?.metadata ?? null, body: bodyOf(raw) };
 }
 
 // Capped so one rule cannot bury the log; --report carries every entry.
@@ -360,9 +360,11 @@ async function run(args, report) {
 					// Keep it as checked: the later sweep and format pass cannot always
 					// reach the same file from one that is not yet settled.
 					const keptFile = renderings.get(keptBody);
-					if (keptFile !== (await fs.readFile(filePath, 'utf-8'))) {
-						await fs.writeFile(filePath, keptFile, 'utf-8');
+					const onDisk = await fs.readFile(filePath, 'utf-8');
+					if (onDisk !== existing.raw) {
+						throw new StopRun(`${entry.rule}: the rule file changed on disk during the run`, where);
 					}
+					if (keptFile !== onDisk) await fs.writeFile(filePath, keptFile, 'utf-8');
 					console.warn(
 						`⚠ ${entry.rule}: held back, existing body kept — ` +
 							`after ${outcome.repairs} repair(s), ${reason}`,

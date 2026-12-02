@@ -395,7 +395,7 @@ async function checkAgentsRoundTrip(manifest, skill, scope, errors) {
 	try {
 		expected = oxfmtString(assembled);
 	} catch (err) {
-		errors.push(`[${scope}] could not run oxfmt for AGENTS.md round-trip: ${err.message}`);
+		errors.push(`[${scope}] could not run oxfmt for AGENTS.md round-trip: ${formatterError(err)}`);
 		return;
 	}
 
@@ -441,7 +441,9 @@ async function checkSkillIndexRoundTrip(manifest, skill, scope, errors) {
 	try {
 		expected = oxfmtString(assembled).trim();
 	} catch (err) {
-		errors.push(`[${scope}] could not run oxfmt for ${skill.skillFile} round-trip: ${err.message}`);
+		errors.push(
+			`[${scope}] could not run oxfmt for ${skill.skillFile} round-trip: ${formatterError(err)}`,
+		);
 		return;
 	}
 

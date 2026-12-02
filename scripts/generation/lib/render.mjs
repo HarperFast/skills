@@ -163,14 +163,18 @@ export function insteadOfLine(replaces) {
 }
 
 // Remove any existing Instead-of line (and the blank line after it) from a
-// rule body. Lines inside fenced code blocks are left alone.
+// rule body, in either bold spelling: oxfmt rewrites `__Instead of:__` to the
+// canonical one. Lines inside fenced code blocks are left alone.
 export function stripInsteadOf(body) {
 	let inFence = false;
 	const lines = body.replace(/\r\n/g, '\n').split('\n');
 	const out = [];
 	for (let i = 0; i < lines.length; i++) {
 		if (/^\s*(`{3,}|~{3,})/.test(lines[i])) inFence = !inFence;
-		if (!inFence && lines[i].startsWith(INSTEAD_OF_PREFIX)) {
+		if (
+			!inFence &&
+			(lines[i].startsWith(INSTEAD_OF_PREFIX) || lines[i].startsWith('__Instead of:__'))
+		) {
 			if (lines[i + 1] === '') i++;
 			continue;
 		}

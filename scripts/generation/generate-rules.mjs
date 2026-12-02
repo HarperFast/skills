@@ -446,7 +446,21 @@ async function run(args, report) {
 			// Rewrite only when the body changes, so frontmatter is never reflowed.
 			// A line oxfmt already rewrote (a doubled space) is in sync.
 			const expected = withInsteadOf(content, entry.replaces);
-			if (content.trim() !== expected && content.trim() !== oxfmtString(expected).trim()) {
+			let formatted = expected;
+			if (content.trim() !== expected) {
+				try {
+					formatted = oxfmtString(expected).trim();
+				} catch (err) {
+					throw new StopRun(
+						`${entry.rule}: formatting the rule file failed: ${formatterError(err)}`,
+						{
+							skill: skill.dir,
+							rule: entry.rule,
+						},
+					);
+				}
+			}
+			if (content.trim() !== expected && content.trim() !== formatted) {
 				await fs.writeFile(filePath, composeRuleFile(data, content, { replaces: entry.replaces }));
 			}
 		}

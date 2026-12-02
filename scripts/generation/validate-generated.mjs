@@ -241,8 +241,9 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 			try {
 				formatted = oxfmtString(expected).trim();
 			} catch (err) {
-				errors.push(`${where}: could not format the expected "Instead of" line: ${err.message}`);
-				continue;
+				errors.push(
+					`${where}: could not format the expected "Instead of" line: ${err.stderr?.toString().trim() || err.message}`,
+				);
 			}
 		}
 		if (actual !== expected && actual !== formatted) {

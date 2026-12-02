@@ -90,6 +90,12 @@ test('withInsteadOf is idempotent and stripInsteadOf undoes it', () => {
 	assert.equal(withInsteadOf(once, ['y']).match(/\*\*Instead of:\*\*/g).length, 1);
 });
 
+test('the underscore spelling oxfmt rewrites is stripped too', () => {
+	const body = withInsteadOf(BODY, ['x']).replace('**Instead of:**', '__Instead of:__');
+	assert.equal(stripInsteadOf(body), BODY);
+	assert.equal(withInsteadOf(body, ['x']), withInsteadOf(BODY, ['x']));
+});
+
 test('a line inside a code fence is not treated as the Instead-of line', () => {
 	const body = `${BODY}\n\n\`\`\`md\n**Instead of:** example\n\`\`\``;
 	assert.equal(stripInsteadOf(body), body);

@@ -13,7 +13,11 @@ export function oxfmtString(content: string): string {
 	const tmp = path.join(dir, 'content.md');
 	try {
 		fs.writeFileSync(tmp, content);
-		execFileSync('npx', ['oxfmt', '--config', path.join(process.cwd(), '.oxfmtrc.json'), tmp], {
+		const config = ['--config', path.join(process.cwd(), '.oxfmtrc.json'), tmp];
+		// The installed binary, not `npx`: a render can format a file several times.
+		const local = path.join(process.cwd(), 'node_modules', '.bin', 'oxfmt');
+		const [command, args] = fs.existsSync(local) ? [local, config] : ['npx', ['oxfmt', ...config]];
+		execFileSync(command, args, {
 			stdio: ['ignore', 'ignore', 'pipe'],
 		});
 		return fs.readFileSync(tmp, 'utf-8');

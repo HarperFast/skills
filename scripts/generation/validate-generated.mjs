@@ -42,6 +42,7 @@ import {
 	assembleAgentsMd,
 	assembleSkillIndex,
 	bodyOf,
+	composeRuleFile,
 	frontmatterProblems,
 	SKILL_INDEX_BEGIN,
 	SKILL_INDEX_END,
@@ -282,9 +283,31 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 				}
 			}
 			if (entry.mode === 'direct') {
+				let resolved = null;
 				try {
-					const resolved = await resolveSources(docsBuildDir, entry.sources);
-					if (resolved.trim() !== stripInsteadOf(body).trim()) {
+					resolved = await resolveSources(docsBuildDir, entry.sources);
+				} catch (err) {
+					errors.push(`${where}: cannot resolve sources for byte-identical check — ${err.message}`);
+				}
+				if (resolved !== null) {
+					const directBody = stripInsteadOf(body).trim();
+					// Accept the source as the generator's format pass leaves the whole rule file.
+					let formattedBody = null;
+					if (resolved.trim() !== directBody) {
+						try {
+							const file = oxfmtString(composeRuleFile(fm, resolved, { replaces: entry.replaces }));
+							formattedBody = stripInsteadOf(matter(file).content).trim();
+						} catch (err) {
+							errors.push(
+								`${where}: could not format the source for the byte-identical check: ${formatterError(err)}`,
+							);
+						}
+					}
+					if (
+						resolved.trim() !== directBody &&
+						formattedBody !== null &&
+						formattedBody !== directBody
+					) {
 						errors.push(
 							`${where}: direct body is not byte-identical to its flat-markdown source (regenerate)`,
 						);
@@ -292,8 +315,6 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 					if (meta.inputHash && computeInputHash(resolved) !== meta.inputHash) {
 						errors.push(`${where}: metadata.inputHash is stale vs current source (regenerate)`);
 					}
-				} catch (err) {
-					errors.push(`${where}: cannot resolve sources for byte-identical check — ${err.message}`);
 				}
 			}
 		}

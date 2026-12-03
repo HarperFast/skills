@@ -1,0 +1,12 @@
+# Rules manifest for harper-architecture: imports the "Planning a Harper Application" Learn guide verbatim.
+
+rules:
+  - rule: planning-a-harper-application
+    description: Which Harper feature replaces each common backend service, what stays outside Harper, signs you are rebuilding a Harper feature, and a storefront built as one component.
+    category: planning
+    priority: 1
+    order: 1
+    mode: direct
+    sources:
+      - path: learn/developers/planning-a-harper-application.md
+        role: primary

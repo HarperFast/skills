@@ -294,7 +294,12 @@ jobs:
         if: failure()
         working-directory: skills
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          # The workflow token, not the App's: the App has no Issues permission
+          # (only contents and pull_requests), so its token lists only PRs from
+          # /issues, and every failure opened a new issue instead of commenting
+          # on the open one. It was refused the comment and the issue type too.
+          # The workflow token has `issues: write` from `permissions:` above.
+          GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           DOCS_REF: ${{ steps.docsref.outputs.ref }}
           GENERATE_OUTCOME: ${{ steps.generate.outcome }}
@@ -360,14 +365,9 @@ jobs:
               echo
               cat "$DETAILS"
             } > ../failure-comment.md
-            # REST, not `gh issue comment`: that uses the GraphQL addComment
-            # mutation, which this App token cannot call ("Resource not
-            # accessible by integration"), even though it can create issues
-            # over REST. That failure used to abort this step under `set -e`,
-            # so a repeat failure for an already-reported docs SHA produced no
-            # comment AND no visible reason — the 2026-09-07 run left no trace
-            # at all. Non-fatal either way: reporting must never mask the
-            # generation failure it exists to report.
+            # Non-fatal: reporting must never mask the generation failure it
+            # exists to report. (A failed comment once aborted this step under
+            # `set -e`, and the 2026-09-07 run left no trace at all.)
             gh api -X POST "/repos/${{ github.repository }}/issues/${EXISTING}/comments" \
               -F body=@../failure-comment.md \
               || echo "Could not append a comment to #${EXISTING} (non-fatal)."

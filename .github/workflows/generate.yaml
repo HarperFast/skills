@@ -294,11 +294,8 @@ jobs:
         if: failure()
         working-directory: skills
         env:
-          # The workflow token, not the App's: the App has no Issues permission
-          # (only contents and pull_requests), so its token lists only PRs from
-          # /issues, and every failure opened a new issue instead of commenting
-          # on the open one. It was refused the comment and the issue type too.
-          # The workflow token has `issues: write` from `permissions:` above.
+          # Not the App token: the App has no Issues permission, so under it
+          # /issues lists only PRs and the lookup below never finds the issue.
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           DOCS_REF: ${{ steps.docsref.outputs.ref }}
@@ -353,6 +350,9 @@ jobs:
           if MATCHES=$(gh api --paginate "/repos/${{ github.repository }}/issues?state=open&per_page=100" \
             --jq ".[] | select(.pull_request == null and .title == \"${TITLE}\") | .number"); then
             EXISTING=$(printf '%s\n' "$MATCHES" | head -1)
+            if [ "$(printf '%s\n' "$MATCHES" | grep -c .)" -gt 1 ]; then
+              echo "::warning::More than one open failure issue; commenting on #${EXISTING}. Close the duplicates."
+            fi
           else
             echo "::warning::Could not look up open failure issues; opening a new one instead of commenting."
             EXISTING=""
@@ -365,9 +365,7 @@ jobs:
               echo
               cat "$DETAILS"
             } > ../failure-comment.md
-            # Non-fatal: reporting must never mask the generation failure it
-            # exists to report. (A failed comment once aborted this step under
-            # `set -e`, and the 2026-09-07 run left no trace at all.)
+            # Non-fatal: reporting must never mask the failure it reports.
             gh api -X POST "/repos/${{ github.repository }}/issues/${EXISTING}/comments" \
               -F body=@../failure-comment.md \
               || echo "Could not append a comment to #${EXISTING} (non-fatal)."

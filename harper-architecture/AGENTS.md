@@ -2,45 +2,116 @@
 
 Guidance for deciding what to build on Harper before any code is written: which common services (databases, caches, API servers, brokers, file stores, vector search, auth) Harper already provides, so an app ships as one component instead of several services.
 
-## 1. Architecture Examples
+## 1. Planning
 
-### 1.1 One Component, Five Services' Worth of Work
+### 1.1 Planning a Harper Application
 
-A worked example of a backend that would normally need Postgres, Redis, S3, Pinecone, Socket.io, and Express, built as a single Harper component.
+A typical backend plan starts with a list of services: Postgres for data, Redis for caching, Express for the API, Socket.io for live updates, S3 for files. On Harper, most of that list is one component. The database, cache, API server, real-time messaging, blob storage, vector and full-text search, and web server all run in one Harper process, configured by one `config.yaml`.
 
-#### When to Use
+This guide helps you plan an application around what Harper already provides, so you only add an outside service when Harper has a real gap. Read it before you choose a stack or install server-side dependencies.
 
-- You are planning a backend with several of: a database, a cache, file uploads, similarity search, live updates, auth, a frontend host.
-- You want a concrete reference for what the finished shape should look like before writing code.
+#### What You Will Learn
 
-#### How It Works
+- How to decide whether a requirement needs an outside service
+- Which Harper feature replaces each commonly used backend service
+- Which services still belong outside Harper
+- Which dependencies and patterns usually mean you are rebuilding something Harper provides
+- What a multi-feature application looks like as a single component
 
-A product catalog with a database, a cached supplier API, image uploads, similarity search, live stock updates, authenticated orders, and a frontend. The typical stack is Postgres, Redis, S3, Pinecone, Socket.io, Express, and a frontend host. On Harper it is three files plus the frontend.
+#### Prerequisites
 
-What each piece replaces:
+- Completed [Create Your First Application](/learn/getting-started/create-your-first-application.md)
+- Familiarity with [Harper Applications in Depth](/learn/developers/harper-applications-in-depth.md) is helpful
 
-| Need                 | Typical stack                       | Here                                              |
-| -------------------- | ----------------------------------- | ------------------------------------------------- |
-| Product data         | Postgres + ORM + Express routes     | `Product` table, `@export` gives `/Product/`      |
-| Supplier price cache | Redis + cache-aside code            | `SupplierPrice` with `expiration` + `sourcedFrom` |
-| Images               | S3 + signed URLs                    | `image: Blob`                                     |
-| Similar products     | Pinecone                            | `embedding` with an HNSW index                    |
-| Live stock           | Socket.io server + Redis pub/sub    | Clients open `wss://<host>/Product/<id>`          |
-| Orders with auth     | Express + passport + sessions table | `Order extends tables.Order`, `context.user`      |
-| Frontend             | Separate host                       | `static` plugin serving `web/`                    |
+#### Start From What Harper Provides
 
-#### Examples
+For each requirement in your plan, ask:
 
-`schemas/catalog.graphql`
+> What does Harper already provide for this, and what application-specific behavior is left to write?
 
-```graphql
+Add an outside service only when Harper has a gap for that requirement and you can point to the documentation that shows it. Familiarity with another tool is not a gap. Neither is not having found the Harper feature yet: check the table below first.
+
+#### What Harper Replaces
+
+If you would normally reach for a service in the left column, use the Harper feature in the middle column.
+
+| Instead of                                                                       | Use in Harper                                                                                                                                 | Learn more                                                                                                                                     |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Postgres, MySQL, MongoDB, DynamoDB, an ORM (Prisma, Drizzle)                     | Tables defined with `@table` in a GraphQL schema, and `tables.X` in code                                                                      | [Schema](/reference/v5/database/schema.md), [Database API](/reference/v5/database/api.md)                                                      |
+| Express, Fastify, Koa, Hono, Next.js API routes, serverless functions            | `@export` a table for automatic REST endpoints, `extends tables.X` to add logic, `extends Resource` for custom endpoints                      | [REST](/reference/v5/rest/overview.md), [Resource API](/reference/v5/resources/resource-api.md)                                                |
+| Redis or Memcached in front of an API or database                                | A table with `@table(expiration: <seconds>)` and `tables.X.sourcedFrom(source)`                                                               | [Caching with Harper](/learn/developers/caching-with-harper.md)                                                                                |
+| Socket.io, `ws`, Pusher, Ably, Redis pub/sub, a separate MQTT broker             | WebSocket or Server-Sent Events connections to a resource URL, which subscribe to its changes; MQTT is built in                               | [WebSockets](/reference/v5/rest/websockets.md), [MQTT](/reference/v5/mqtt/overview.md)                                                         |
+| S3 or GCS for files the application manages                                      | A `Blob` field on a table                                                                                                                     | [Blob type](/reference/v5/database/schema.md#blob-type)                                                                                        |
+| Pinecone, Weaviate, pgvector                                                     | `@indexed(type: "HNSW")` on a `[Float]` field                                                                                                 | [Vector indexing](/reference/v5/database/schema.md#vector-indexing)                                                                            |
+| An embedding pipeline, or a provider SDK called to compute vectors               | `@embed(source: "...", model: "...")` on a `[Float]` field, or `models.embed()` in code _Added in: v5.1.0_                                    | [Models](/reference/v5/models/overview.md)                                                                                                     |
+| Elasticsearch, Algolia, Meilisearch, Typesense                                   | A `FullText` field with `@fullText`, queried with relevance scores and highlights. Needs RocksDB and `@table(audit: true)` _Added in: v5.3.0_ | [Full-text search](/reference/v5/full-text-search/overview.md), [product catalog guide](/learn/developers/full-text-search-product-catalog.md) |
+| `node-cron`, a `setInterval` loop, an external cron calling an endpoint          | A `scheduler` job in `config.yaml` _Added in: v5.2.0_                                                                                         | [Scheduler](/reference/v5/components/scheduler.md)                                                                                             |
+| BullMQ, SQS, or RabbitMQ for the application's own background work               | A jobs table: write a row to enqueue work, and process pending rows from a `scheduler` job. Make the handler idempotent                       | [Scheduler](/reference/v5/components/scheduler.md)                                                                                             |
+| A separate analytics database for application dashboards and counters            | Summary tables kept current when records are written, or rebuilt by a `scheduler` job; SQL for ad hoc reporting                               | [SQL](/reference/v5/operations-api/sql.md)                                                                                                     |
+| Hand-rolled sessions, `passport`, `jsonwebtoken`, `bcrypt`                       | Harper users and roles, sessions, and JWTs; read the caller from `context.user`                                                               | [Security](/reference/v5/security/overview.md), [Users and roles](/reference/v5/users-and-roles/overview.md)                                   |
+| Auth.js, `passport` strategies, or hand-written OAuth callbacks for social login | The [`@harperfast/oauth`](https://github.com/HarperFast/oauth) plugin, which turns OAuth and OIDC logins into Harper sessions                 | [`@harperfast/oauth`](https://github.com/HarperFast/oauth)                                                                                     |
+| Nginx, Vercel, or Netlify for the frontend                                       | The `static` plugin                                                                                                                           | [Static files](/reference/v5/static-files/overview.md)                                                                                         |
+| `dotenv`                                                                         | The `loadEnv` plugin                                                                                                                          | [Environment variables](/reference/v5/environment-variables/overview.md)                                                                       |
+| A `tsc` or `ts-node` build step for server code                                  | Run `.ts` files directly                                                                                                                      | [TypeScript support](/reference/v5/components/javascript-environment.md#typescript-support)                                                    |
+| A separate MCP server for your data                                              | Harper's built-in MCP interface                                                                                                               | [MCP](/reference/v5/mcp/overview.md)                                                                                                           |
+| Docker Compose, or several deploy targets                                        | One `harper deploy`                                                                                                                           | [`harper deploy`](/reference/v5/cli/commands.md#harper-deploy), [Deploying from CI](/learn/developers/deploying-from-ci.md)                    |
+
+#### What Stays Outside Harper
+
+Some requirements do need an outside system. Call it from a resource, with `fetch` in a `Resource` class or a `sourcedFrom` source, rather than standing up another server to call it.
+
+- **Email, SMS, and push notifications.** Send them through a provider.
+- **Payment processing.**
+- **Model providers.** Harper calls them for you through the [models API](/reference/v5/models/overview.md) (`models.generate()`, `models.embed()`, `@embed`), so you configure the provider instead of installing its SDK.
+- **Identity providers** for social or single sign-on login, such as Google, GitHub, Okta, or Azure AD. `@harperfast/oauth` connects to them.
+- **Large analytical queries over long history.** Precompute what the application shows in summary tables, and send raw history to a data warehouse by subscribing to the table.
+- **Work spread across a fleet of outside workers.** Harper has no competing-consumer queue, and MQTT shared subscriptions are not supported. For the application's own background work, use the jobs table pattern above.
+- **Upstream systems of record.** Cache them with `sourcedFrom` instead of replacing them.
+
+#### Write Down Your Decisions
+
+Before you write code, record one line per requirement in your plan or pull request description: the Harper feature you will use, what is left to write, and any outside service with the gap that justifies it.
+
+```
+- Product catalog -> Product table. Left to write: the schema.
+- Supplier prices -> cache table with sourcedFrom. Left to write: the fetch to the supplier API.
+- Live stock levels -> WebSocket subscription to /Product/<id>. Left to write: nothing on the server.
+- Placing orders -> Order class that extends tables.Order. Left to write: the sign-in check.
+- Order emails -> email provider, called from a scheduler job that sends mail for new orders. Gap: Harper does not send email.
+```
+
+Keep it proportional: a small change needs one line.
+
+#### Signs You Are Rebuilding Something
+
+Stop and check the table above if you are about to:
+
+- Install a client for a database, cache, broker, queue, search engine, or vector store, such as `pg`, `mongodb`, `redis`, `ioredis`, `socket.io`, `kafkajs`, `bullmq`, `@elastic/elasticsearch`, or `@pinecone-database/pinecone`.
+- Install a web framework such as `express`, `fastify`, or `koa`, or call `http.createServer()` or `app.listen()`. Every endpoint belongs in the Harper component, as a resource.
+- Install an auth library such as `passport`, `jsonwebtoken`, or `bcrypt`, or keep users and sessions in a module-level `Map`.
+- Write a resource that wraps a table with its own validation and storage. Extend the table with `extends tables.X` and call `super` instead.
+- Add a second service to `docker-compose.yml`.
+
+#### Example: A Storefront in One Component
+
+A product catalog with a cached supplier price API, live stock levels, signed-in ordering, and a frontend would typically need Postgres, Redis, Socket.io, Express, and a frontend host. On Harper it is a schema, one resource file, and a `config.yaml`.
+
+| Need                 | Typical stack                        | In this component                                     |
+| -------------------- | ------------------------------------ | ----------------------------------------------------- |
+| Product data         | Postgres, an ORM, and Express routes | `Product` table with `@export`, served at `/Product/` |
+| Supplier price cache | Redis and cache-aside code           | `SupplierPrice` table with `expiration` and a source  |
+| Live stock levels    | Socket.io and Redis pub/sub          | WebSocket connections to `/Product/<id>`              |
+| Signed-in ordering   | Express, `passport`, and sessions    | An `Order` class reading `context.user`               |
+| Frontend             | A separate host                      | The `static` plugin serving `web/`                    |
+
+`schemas/catalog.graphql`:
+
+```
 type Product @table @export {
 	id: ID @primaryKey
 	name: String @indexed
 	category: String @indexed
 	stock: Int
-	image: Blob
-	embedding: [Float] @indexed(type: "HNSW")
 }
 
 type SupplierPrice @table(expiration: 300) @export {
@@ -49,7 +120,6 @@ type SupplierPrice @table(expiration: 300) @export {
 	currency: String
 }
 
-# Not exported: resources/catalog.js extends it and owns the URL.
 type Order @table {
 	id: ID @primaryKey
 	productId: ID @indexed
@@ -59,41 +129,81 @@ type Order @table {
 }
 ```
 
-`resources/catalog.js`
+`Order` has no `@export`, because the `Order` class in `resources/catalog.ts` owns the `/Order/` endpoint. Exporting both the table and a class that extends it creates conflicting endpoints.
 
-```javascript
+`resources/catalog.ts`:
+
+```
 import { tables } from 'harper';
 
-// Cache: stale or missing prices are fetched once, stored, and served from the table.
+const SUPPLIER_URL = process.env.SUPPLIER_URL ?? 'https://supplier.example.com';
+
+const httpError = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+
 tables.SupplierPrice.sourcedFrom({
 	async get(id) {
-		const response = await fetch(`https://supplier.example.com/prices/${id}`);
-		return response.json();
+		const response = await fetch(`${SUPPLIER_URL}/prices/${encodeURIComponent(id)}`, {
+			signal: AbortSignal.timeout(5000),
+		});
+		if (response.status === 404) throw httpError(404, `No supplier price for ${id}`);
+		if (!response.ok) throw httpError(502, `Supplier returned ${response.status}`);
+		const { price, currency } = await response.json();
+		return { id, price, currency };
 	},
 });
 
-// Orders: Harper's generated endpoint plus an auth check.
 export class Order extends tables.Order {
 	static async post(target, data, context) {
-		const user = context?.user;
-		if (!user) {
-			const error = new Error('Sign in to place an order');
-			error.statusCode = 401;
-			throw error;
+		const username = context?.user?.username;
+		if (!username) throw httpError(401, 'Sign in to place an order');
+		const { productId, quantity } = (await data) ?? {};
+		if (typeof productId !== 'string' || !Number.isInteger(quantity) || quantity < 1) {
+			throw httpError(400, 'An order needs a productId and a positive whole quantity');
 		}
-		return super.post(target, { ...(await data), placedBy: user.username, placedAt: Date.now() });
+		return tables.Order.create({ productId, quantity, placedBy: username, placedAt: Date.now() });
+	}
+
+	static put() {
+		throw httpError(405, 'Orders cannot be replaced');
+	}
+
+	static patch() {
+		throw httpError(405, 'Orders cannot be edited');
 	}
 }
 ```
 
-`config.yaml`
+The supplier source encodes the ID into the URL, gives up after 5 seconds, returns `404` when the supplier has no price, and stores only the fields the table declares, so new supplier fields never reach the public `/SupplierPrice/` endpoint.
 
-```yaml
+`Order.post()` checks for a username rather than only `context.user`, because an anonymous MCP session arrives as a user with an empty username. It copies only `productId` and `quantity` from the request body, so callers cannot set `placedBy` or `placedAt`. It writes with `tables.Order.create()`, a trusted server-side call, so customers need no permission on the `Order` table. A role with insert or update permission on `Order` could otherwise write any `placedBy` through the Operations API, or through the inherited `PUT` and `PATCH` handlers, which this class replaces with `405` responses.
+
+`config.yaml`:
+
+```
 rest: true
 graphqlSchema:
   files: 'schemas/*.graphql'
 jsResource:
-  files: 'resources/*.js'
+  files: 'resources/*.ts'
 static:
-  files: 'web/*'
+  files: 'web/**'
+  index: true
 ```
+
+With this component running, a `web/index.html` file, a `Product` record, and `SUPPLIER_URL` pointing at your supplier:
+
+- `GET /SupplierPrice/<id>` calls the supplier, then serves the cached record for 300 seconds.
+- A WebSocket connection to `/Product/<id>` receives the current record, then updates as it changes. If several writes land before an update is delivered, it receives only the newest.
+- `POST /Order/` from a signed-in user creates an order with `placedBy` set to that user. Without a signed-in user it returns `401`, an invalid body returns `400`, and `PUT` or `PATCH` on an order returns `405`.
+- `/` serves `web/index.html`.
+
+The REST endpoints follow your [roles and permissions](/reference/v5/users-and-roles/overview.md). Here a customer role needs read access to `Product` and `SupplierPrice`, and no access to `Order`. Development installs and `harper dev` trust requests from the same machine ([`authentication.authorizeLocal`](/reference/v5/security/configuration.md#authorizelocal)), so a local `curl` without credentials runs as the built-in `local` super user and passes the sign-in check. Test sign-in with `authorizeLocal` turned off, or from another host.
+
+#### Additional Resources
+
+- [Harper Applications in Depth](/learn/developers/harper-applications-in-depth.md): how components, plugins, and configuration fit together
+- [Caching with Harper](/learn/developers/caching-with-harper.md): a full walkthrough of cache tables and sources
+- [Semantic Caching with Vector Indexing](/learn/developers/semantic-caching-vector-indexing.md): vector search in an application
+- [Full-Text Search for a Product Catalog](/learn/developers/full-text-search-product-catalog.md): native full-text search
+- [Using AI Agents](/learn/getting-started/using-agents.md): Harper skills that give coding agents this guidance
+- [Resource API](/reference/v5/resources/resource-api.md): extending tables and writing custom resources

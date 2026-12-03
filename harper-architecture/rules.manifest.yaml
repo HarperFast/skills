@@ -3,13 +3,16 @@
 # Declarative source of truth for rule taxonomy and generation mode.
 # See docs/plans-archive/docs-driven-skills.md for the schema.
 #
-# The skill's main content lives in SKILL.md. The one rule here is a worked
-# example with no single docs source, so it is `mode: synthesized`.
+# The skill's content is the "Planning a Harper Application" Learn guide,
+# imported verbatim (`mode: direct`) so the docs stay the single source.
 
 rules:
-  - rule: one-component-example
-    description: A worked example of a product catalog with caching, uploads, vector search, live updates, auth, and a frontend built as one Harper component instead of seven services.
-    category: architecture
+  - rule: planning-a-harper-application
+    description: Which Harper feature replaces each common backend service, what stays outside Harper, signs you are rebuilding a Harper feature, and a storefront built as one component.
+    category: planning
     priority: 1
     order: 1
-    mode: synthesized
+    mode: direct
+    sources:
+      - path: learn/developers/planning-a-harper-application.md
+        role: primary

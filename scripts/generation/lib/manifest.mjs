@@ -68,7 +68,7 @@ export const CATEGORY_LABELS = {
 	// harper-local-dev categories
 	instances: 'Dev Instances',
 	// harper-architecture categories
-	architecture: 'Architecture Examples',
+	planning: 'Planning',
 };
 
 export const VALID_MODES = new Set(['generate', 'direct', 'synthesized']);

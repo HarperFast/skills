@@ -32,7 +32,7 @@ const CATEGORY_IMPACT = {
 	// harper-local-dev categories
 	instances: 'HIGH',
 	// harper-architecture categories
-	architecture: 'MEDIUM',
+	planning: 'HIGH',
 };
 
 // URL-path prefix convention for each category.
@@ -49,7 +49,7 @@ const CATEGORY_PREFIX = {
 	// harper-local-dev categories
 	instances: 'dev-',
 	// harper-architecture categories
-	architecture: 'arch-',
+	planning: 'plan-',
 };
 
 // Produce the "Rule Categories by Priority" table + "Quick Reference" grouped

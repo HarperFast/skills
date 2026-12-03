@@ -42,8 +42,10 @@ If your corporate network prevents the `skills` CLI from downloading the skills,
 Deciding what to build on Harper before writing code. Covers:
 
 - A mapping from common services (Postgres, Redis, Express, Socket.io, S3, Pinecone) to the Harper feature that replaces them.
-- A governing question, capability-decision notes, and a pre-install dependency checklist.
-- A worked example of one component doing the work of several services.
+- What stays outside Harper, and signs you are rebuilding a Harper feature.
+- A worked storefront built as one component.
+
+Generated from the [Planning a Harper Application](https://docs.harper.fast/learn/developers/planning-a-harper-application) guide.
 
 ### [Harper Best Practices](harper-best-practices/SKILL.md)
 

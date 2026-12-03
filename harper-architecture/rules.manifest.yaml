@@ -1,10 +1,4 @@
-# Rules manifest for the harper-architecture skill.
-#
-# Declarative source of truth for rule taxonomy and generation mode.
-# See docs/plans-archive/docs-driven-skills.md for the schema.
-#
-# The skill's content is the "Planning a Harper Application" Learn guide,
-# imported verbatim (`mode: direct`) so the docs stay the single source.
+# Rules manifest for harper-architecture: imports the "Planning a Harper Application" Learn guide verbatim.
 
 rules:
   - rule: planning-a-harper-application

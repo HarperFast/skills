@@ -28,7 +28,7 @@ Links in the rule that start with `/` are relative to `https://docs.harper.fast`
 
 ## Examples
 
-The rule ends with a storefront (catalog, cached supplier prices, images, similarity search, live stock, signed-in ordering, frontend) built as one schema, one resource file, and one `config.yaml`.
+The rule ends with a storefront (catalog, cached supplier prices, live stock, signed-in ordering, frontend) built as one schema, one resource file, and one `config.yaml`.
 
 <!-- BEGIN GENERATED INDEX -->
 

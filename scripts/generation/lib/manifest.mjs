@@ -49,7 +49,7 @@ export const SKILLS = [
 		agentsFile: 'AGENTS.md',
 		agentsTitle: 'Harper Architecture',
 		agentsLead:
-			'Guidance for deciding what to build on Harper before any code is written: which common services (databases, caches, API servers, brokers, file stores, vector search, auth) Harper already provides, so an app ships as one component instead of several services.',
+			'Guidance for deciding what to build on Harper before any code is written: which common services (databases, caches, API servers, brokers, file stores, vector search, auth) Harper already provides, so an app ships as one component instead of several services. Links that start with `/` are relative to https://docs.harper.fast.',
 	},
 ];
 

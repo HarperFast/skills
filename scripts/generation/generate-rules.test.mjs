@@ -176,6 +176,39 @@ test('a rule that stays lossy is held back untouched while a repaired one is wri
 	}
 });
 
+test('a direct rule validates after the format pass rewrites its body', async () => {
+	const root = scaffold();
+	// Outside the scratch repository, so its oxfmt passes leave the page as built:
+	// the docs build writes `*` bullets and `*emphasis*`, which oxfmt rewrites.
+	const docs = fs.mkdtempSync(path.join(os.tmpdir(), 'generate-rules-docs-'));
+	try {
+		fs.mkdirSync(path.join(docs, 'build'));
+		fs.writeFileSync(
+			path.join(docs, 'build/page.md'),
+			`# Page\n\n${SOURCE}\n\n* First item\n* Second item *Added in: v5.1.0*\n\n${padding}\n`,
+		);
+		const manifestPath = path.join(root, 'harper-best-practices/rules.manifest.yaml');
+		const manifest = yaml.load(fs.readFileSync(manifestPath, 'utf-8'));
+		manifest.rules = manifest.rules.filter((rule) => rule.rule === 'fixed');
+		manifest.rules[0].mode = 'direct';
+		fs.writeFileSync(manifestPath, yaml.dump(manifest));
+		fs.rmSync(rulePath(root, 'kept'));
+
+		const generation = await run(GENERATE, ['--docs-path', docs], {
+			cwd: root,
+			env: { DOCS_SHA: 'new' },
+		});
+		assert.equal(generation.status, 0, generation.output);
+		assert.match(fs.readFileSync(rulePath(root, 'fixed'), 'utf-8'), /^- Second item _Added/m);
+
+		const validation = await run(VALIDATE, ['--docs-path', docs], { cwd: root });
+		assert.equal(validation.status, 0, validation.output);
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(docs, { recursive: true, force: true });
+	}
+});
+
 test('a fact that formatting splits is repaired before the rule is written', async () => {
 	// oxfmt spreads this bare fence over three lines.
 	const fragment = "ssr: { external: ['harper'] }";

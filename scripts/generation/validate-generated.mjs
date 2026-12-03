@@ -284,7 +284,14 @@ async function checkRules(manifest, skill, scope, docsBuildDir, errors) {
 			if (entry.mode === 'direct') {
 				try {
 					const resolved = await resolveSources(docsBuildDir, entry.sources);
-					if (resolved.trim() !== stripInsteadOf(body).trim()) {
+					const directBody = stripInsteadOf(body).trim();
+					// The generator's format pass runs oxfmt over the imported body
+					// (`*` bullets become `-`, `*em*` becomes `_em_`), so accept the
+					// source as oxfmt leaves it.
+					if (
+						resolved.trim() !== directBody &&
+						oxfmtString(`${resolved.trim()}\n`).trim() !== directBody
+					) {
 						errors.push(
 							`${where}: direct body is not byte-identical to its flat-markdown source (regenerate)`,
 						);

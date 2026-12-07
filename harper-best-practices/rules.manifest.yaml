@@ -22,13 +22,28 @@
 
 rules:
   # ===========================================================================
-  # Schema & Data Design (priority 1 — HIGH)
+  # Planning (priority 1 — HIGH): imports the "Planning a Harper Application"
+  # Learn guide verbatim. Read before deciding which services an app needs.
+  # ===========================================================================
+
+  - rule: planning-a-harper-application
+    description: Which Harper feature replaces each common backend service, what stays outside Harper, signs you are rebuilding a Harper feature, and a storefront built as one component.
+    category: planning
+    priority: 1
+    order: 1
+    mode: direct
+    sources:
+      - path: learn/developers/planning-a-harper-application.md
+        role: primary
+
+  # ===========================================================================
+  # Schema & Data Design (priority 2 — HIGH)
   # ===========================================================================
 
   - rule: adding-tables-with-schemas
     description: Guidelines for adding tables to a Harper database using GraphQL schemas.
     category: schema
-    priority: 1
+    priority: 2
     order: 1
     mode: synthesized
     replaces:
@@ -37,7 +52,7 @@ rules:
   - rule: schema-design-tooling
     description: Best practices for Harper schema design, including core directives and GraphQL tooling configuration.
     category: schema
-    priority: 1
+    priority: 2
     order: 2
     mode: generate
     sources:
@@ -60,7 +75,7 @@ rules:
   - rule: defining-relationships
     description: How to define and use relationships between tables in Harper using GraphQL.
     category: schema
-    priority: 1
+    priority: 2
     order: 3
     mode: generate
     replaces:
@@ -82,7 +97,7 @@ rules:
   - rule: vector-indexing
     description: How to enable and query vector indexes for similarity search in Harper.
     category: schema
-    priority: 1
+    priority: 2
     order: 4
     mode: generate
     replaces:
@@ -103,7 +118,7 @@ rules:
   - rule: using-blob-datatype
     description: How to use the Blob data type for efficient binary storage in Harper.
     category: schema
-    priority: 1
+    priority: 2
     order: 5
     mode: generate
     replaces:
@@ -132,7 +147,7 @@ rules:
   - rule: handling-binary-data
     description: How to store and serve binary data like images or audio in Harper.
     category: schema
-    priority: 1
+    priority: 2
     order: 6
     mode: generate
     replaces:
@@ -156,13 +171,13 @@ rules:
       - using-blob-datatype
 
   # ===========================================================================
-  # API & Communication (priority 2 — HIGH)
+  # API & Communication (priority 3 — HIGH)
   # ===========================================================================
 
   - rule: automatic-apis
     description: How to use Harper's automatically generated REST and WebSocket APIs.
     category: api
-    priority: 2
+    priority: 3
     order: 1
     mode: generate
     replaces:
@@ -235,7 +250,7 @@ rules:
   - rule: querying-rest-apis
     description: How to use query parameters to filter, sort, and paginate Harper REST APIs.
     category: api
-    priority: 2
+    priority: 3
     order: 2
     mode: generate
     sources:
@@ -266,7 +281,7 @@ rules:
   - rule: real-time-apps
     description: How to build real-time features in Harper using WebSockets and Pub/Sub.
     category: api
-    priority: 2
+    priority: 3
     order: 3
     mode: generate
     replaces:
@@ -283,7 +298,7 @@ rules:
   - rule: checking-authentication
     description: How to handle user authentication and sessions in Harper Resources.
     category: api
-    priority: 2
+    priority: 3
     order: 4
     mode: generate
     replaces:
@@ -435,13 +450,13 @@ rules:
       - custom-resources
 
   # ===========================================================================
-  # Logic & Extension (priority 3 — MEDIUM)
+  # Logic & Extension (priority 4 — MEDIUM)
   # ===========================================================================
 
   - rule: custom-resources
     description: How to define custom REST endpoints with JavaScript or TypeScript in Harper.
     category: logic
-    priority: 3
+    priority: 4
     order: 1
     mode: generate
     replaces:
@@ -482,7 +497,7 @@ rules:
   - rule: extending-tables
     description: How to add custom logic to automatically generated table resources in Harper.
     category: logic
-    priority: 3
+    priority: 4
     order: 2
     mode: generate
     replaces:
@@ -503,7 +518,7 @@ rules:
   - rule: programmatic-table-requests
     description: How to interact with Harper tables programmatically using the `tables` object.
     category: logic
-    priority: 3
+    priority: 4
     order: 3
     mode: generate
     replaces:
@@ -591,7 +606,7 @@ rules:
   - rule: typescript-type-stripping
     description: How to run TypeScript files directly in Harper without a build step.
     category: logic
-    priority: 3
+    priority: 4
     order: 4
     mode: generate
     replaces:
@@ -609,7 +624,7 @@ rules:
   - rule: caching
     description: How to implement integrated data caching in Harper from external sources.
     category: logic
-    priority: 3
+    priority: 4
     order: 5
     mode: generate
     replaces:
@@ -626,7 +641,7 @@ rules:
       - automatic-apis
 
   # ===========================================================================
-  # Infrastructure & Ops (priority 4 — MEDIUM)
+  # Infrastructure & Ops (priority 5 — MEDIUM)
   # ===========================================================================
 
   # Deploying is split across two rules: as one, its sources would come to
@@ -636,7 +651,7 @@ rules:
   - rule: deploying-to-harper-fabric
     description: How to deploy a Harper application to Harper Fabric with the CLI, check that the release was certified, and roll back by activating a previous release's `deployment_id`.
     category: ops
-    priority: 4
+    priority: 5
     order: 1
     mode: generate
     replaces:
@@ -740,7 +755,7 @@ rules:
   - rule: deploying-from-ci
     description: How to deploy a Harper application from GitHub Actions with OIDC trusted publishing, so CI stores no Harper credential, including the one-command setup with `harper deploy setup=true provider=github-actions`, and the Actions event policy a public repository needs for PR previews.
     category: ops
-    priority: 4
+    priority: 5
     order: 2
     mode: generate
     # The guide's isolated-worker and per-PR preview sections are left out:
@@ -864,21 +879,21 @@ rules:
   - rule: creating-a-fabric-account-and-cluster
     description: How to create a Harper Fabric account, organization, and cluster.
     category: ops
-    priority: 4
+    priority: 5
     order: 3
     mode: synthesized
 
   - rule: creating-harper-apps
     description: How to initialize a new Harper application using the CLI.
     category: ops
-    priority: 4
+    priority: 5
     order: 4
     mode: synthesized
 
   - rule: serving-web-content
     description: How to serve static files and integrated Vite/React applications in Harper.
     category: ops
-    priority: 4
+    priority: 5
     order: 5
     mode: synthesized
     replaces:
@@ -888,7 +903,7 @@ rules:
   - rule: logging
     description: Best practices for logging in Harper, including console capture, the granular logger interface, and programmatic log retrieval.
     category: ops
-    priority: 4
+    priority: 5
     order: 6
     mode: generate
     replaces:
@@ -906,7 +921,7 @@ rules:
   - rule: load-env
     description: How to load environment variables from .env files into a Harper application using the loadEnv plugin.
     category: ops
-    priority: 4
+    priority: 5
     order: 7
     mode: generate
     replaces:
@@ -924,7 +939,7 @@ rules:
   - rule: v5-upgrade
     description: Breaking changes and recommended updates when migrating a Harper application to v5.
     category: ops
-    priority: 4
+    priority: 5
     order: 8
     mode: generate
     sources:
@@ -954,7 +969,7 @@ rules:
   - rule: delegating-to-the-built-in-agent
     description: How to delegate tasks to Harper's built-in agent via the CLI and the agent operations API.
     category: ops
-    priority: 4
+    priority: 5
     order: 9
     mode: synthesized
     cross_links:

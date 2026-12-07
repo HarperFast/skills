@@ -19,7 +19,7 @@ export const SKILLS = [
 		// H1 title and lead paragraph of the assembled AGENTS.md, per skill.
 		agentsTitle: 'Harper Best Practices',
 		agentsLead:
-			'Guidelines for building scalable, secure, and performant applications on Harper. These practices cover everything from initial schema design to advanced deployment strategies.',
+			'Guidelines for building scalable, secure, and performant applications on Harper. These practices cover everything from planning which services an app needs, through schema design, to deployment. Links that start with `/` are relative to https://docs.harper.fast.',
 	},
 	{
 		dir: 'harper-mcp',
@@ -41,16 +41,6 @@ export const SKILLS = [
 		agentsLead:
 			'Guidelines for running and managing Harper on a developer machine: isolated dev instances, parallel instances across git worktrees, and the local tooling around them.',
 	},
-	{
-		dir: 'harper-architecture',
-		manifestFile: 'rules.manifest.yaml',
-		rulesDir: 'rules',
-		skillFile: 'SKILL.md',
-		agentsFile: 'AGENTS.md',
-		agentsTitle: 'Harper Architecture',
-		agentsLead:
-			'Guidance for deciding what to build on Harper before any code is written: which common services (databases, caches, API servers, brokers, file stores, vector search, auth) Harper already provides, so an app ships as one component instead of several services. Links that start with `/` are relative to https://docs.harper.fast.',
-	},
 ];
 
 // Display labels for categories, used when assembling AGENTS.md. The manifest
@@ -67,7 +57,7 @@ export const CATEGORY_LABELS = {
 	security: 'Operations & Security',
 	// harper-local-dev categories
 	instances: 'Dev Instances',
-	// harper-architecture categories
+	// harper-best-practices planning category
 	planning: 'Planning',
 };
 

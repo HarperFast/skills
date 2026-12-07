@@ -13,7 +13,7 @@ metadata:
 
 Instructions for the agent to implement integrated data caching from external sources using Harper's cache table directives and `sourcedFrom` API.
 
-**Instead of:** Redis or Memcached cache-aside layers. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Redis or Memcached cache-aside layers. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

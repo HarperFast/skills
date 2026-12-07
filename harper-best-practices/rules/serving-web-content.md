@@ -9,7 +9,7 @@ metadata:
 
 Instructions for the agent to follow when serving web content from Harper.
 
-**Instead of:** Nginx, Vercel, or Netlify for the frontend; a separate Vite dev server. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Nginx, Vercel, or Netlify for the frontend; a separate Vite dev server. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

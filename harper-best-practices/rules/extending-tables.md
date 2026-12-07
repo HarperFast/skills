@@ -14,7 +14,7 @@ metadata:
 
 Instructions for the agent to follow when adding custom logic to automatically generated table resources in Harper.
 
-**Instead of:** Middleware and controllers wrapped around CRUD routes. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Middleware and controllers wrapped around CRUD routes. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

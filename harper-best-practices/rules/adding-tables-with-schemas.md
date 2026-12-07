@@ -9,7 +9,7 @@ metadata:
 
 Instructions for the agent to follow when adding tables to a Harper database.
 
-**Instead of:** Postgres, MySQL, MongoDB, DynamoDB, Supabase, Firebase. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Postgres, MySQL, MongoDB, DynamoDB, Supabase, Firebase. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

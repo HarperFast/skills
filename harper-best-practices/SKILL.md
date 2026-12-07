@@ -1,10 +1,12 @@
 ---
 name: harper-best-practices
-description: How to implement a specific Harper feature correctly, with one rule per feature
-  (tables and schemas, relationships, automatic REST and WebSocket APIs, extending tables,
-  custom resources, caching, real-time, auth, blobs, vector indexes, static and Vite web serving,
-  logging, env loading, and deploying to Harper Fabric). Use when building or changing one of
-  these features. For deciding which services an app needs, read harper-architecture first.
+description: Read before planning, scaffolding, or adding any backend capability in a Harper
+  project, and before installing any server-side dependency. Maps common services (Postgres,
+  Redis, Express, Socket.io, Kafka, S3, Pinecone, auth libraries) to the Harper feature that
+  replaces them, so the app ships as one Harper component. Then covers how to implement each
+  feature correctly, one rule per feature (tables and schemas, relationships, automatic REST and
+  WebSocket APIs, extending tables, custom resources, caching, real-time, auth, blobs, vector
+  indexes, static and Vite web serving, logging, env loading, and deploying to Harper Fabric).
 license: Apache-2.0
 metadata:
   author: harper
@@ -13,7 +15,7 @@ metadata:
 
 # Harper Best Practices
 
-> Deciding what to build or which services an app needs? Read the `harper-architecture` skill first. This skill covers how to implement each Harper feature once that decision is made.
+> Deciding what to build or which services an app needs? Read `rules/planning-a-harper-application.md` first. It maps common services to the Harper features that replace them, so the app ships as one component. The other rules cover how to implement each feature once that decision is made.
 
 Guidelines for building scalable, secure, and performant applications on Harper. These practices cover everything from initial schema design to advanced deployment strategies.
 
@@ -21,6 +23,7 @@ Guidelines for building scalable, secure, and performant applications on Harper.
 
 Reference these guidelines when:
 
+- Planning or scaffolding a backend, or about to install a server-side dependency (read `planning-a-harper-application` first)
 - Defining or modifying database schemas
 - Implementing or extending REST/WebSocket APIs
 - Handling authentication and session management
@@ -30,12 +33,13 @@ Reference these guidelines when:
 
 ## How It Works
 
-1. Review the requirements for the task (schema design, API needs, or infrastructure setup).
-2. Consult the relevant category under "Rule Categories by Priority" to understand the impact of your decisions.
-3. Apply specific rules from the "Quick Reference" section below by reading their detailed rule files.
-4. If you're building a new table, prioritize the `schema-` rules.
-5. If you're extending functionality, consult the `logic-` and `api-` rules.
-6. Validate your implementation against the `ops-` rules before deployment.
+1. Before you plan, read `planning-a-harper-application` in full. For each requirement, find the Harper feature that covers it, and add an outside service only for a gap the docs show. Links in that rule that start with `/` are relative to `https://docs.harper.fast`.
+2. Review the requirements for the task (schema design, API needs, or infrastructure setup).
+3. Consult the relevant category under "Rule Categories by Priority" to understand the impact of your decisions.
+4. Apply specific rules from the "Quick Reference" section below by reading their detailed rule files.
+5. If you're building a new table, prioritize the `schema-` rules.
+6. If you're extending functionality, consult the `logic-` and `api-` rules.
+7. Validate your implementation against the `ops-` rules before deployment.
 
 ## Examples
 
@@ -47,14 +51,19 @@ See the concrete examples embedded in each rule subsection below (GraphQL schema
 
 | Priority | Category             | Impact | Prefix    |
 | -------- | -------------------- | ------ | --------- |
-| 1        | Schema & Data Design | HIGH   | `schema-` |
-| 2        | API & Communication  | HIGH   | `api-`    |
-| 3        | Logic & Extension    | MEDIUM | `logic-`  |
-| 4        | Infrastructure & Ops | MEDIUM | `ops-`    |
+| 1        | Planning             | HIGH   | `plan-`   |
+| 2        | Schema & Data Design | HIGH   | `schema-` |
+| 3        | API & Communication  | HIGH   | `api-`    |
+| 4        | Logic & Extension    | MEDIUM | `logic-`  |
+| 5        | Infrastructure & Ops | MEDIUM | `ops-`    |
 
 ## Quick Reference
 
-### 1. Schema & Data Design (HIGH)
+### 1. Planning (HIGH)
+
+- `planning-a-harper-application` — Which Harper feature replaces each common backend service, what stays outside Harper, signs you are rebuilding a Harper feature, and a storefront built as one component.
+
+### 2. Schema & Data Design (HIGH)
 
 - `adding-tables-with-schemas` — Guidelines for adding tables to a Harper database using GraphQL schemas. (instead of: Postgres, MySQL, MongoDB, DynamoDB, Supabase, Firebase)
 - `schema-design-tooling` — Best practices for Harper schema design, including core directives and GraphQL tooling configuration.
@@ -63,14 +72,14 @@ See the concrete examples embedded in each rule subsection below (GraphQL schema
 - `using-blob-datatype` — How to use the Blob data type for efficient binary storage in Harper. (instead of: S3 or GCS buckets for app-managed files)
 - `handling-binary-data` — How to store and serve binary data like images or audio in Harper. (instead of: S3 or GCS buckets for app-managed files)
 
-### 2. API & Communication (HIGH)
+### 3. API & Communication (HIGH)
 
 - `automatic-apis` — How to use Harper's automatically generated REST and WebSocket APIs. (instead of: Hand-written CRUD routes (Express, Fastify, Next.js API routes))
 - `querying-rest-apis` — How to use query parameters to filter, sort, and paginate Harper REST APIs.
 - `real-time-apps` — How to build real-time features in Harper using WebSockets and Pub/Sub. (instead of: Socket.io, `ws`, Pusher, Ably, Redis pub/sub, a separate MQTT broker)
 - `checking-authentication` — How to handle user authentication and sessions in Harper Resources. (instead of: Hand-rolled sessions, `passport`, `jsonwebtoken`, `bcrypt`)
 
-### 3. Logic & Extension (MEDIUM)
+### 4. Logic & Extension (MEDIUM)
 
 - `custom-resources` — How to define custom REST endpoints with JavaScript or TypeScript in Harper. (instead of: Express, Fastify, or Koa route handlers; serverless functions)
 - `extending-tables` — How to add custom logic to automatically generated table resources in Harper. (instead of: Middleware and controllers wrapped around CRUD routes)
@@ -78,7 +87,7 @@ See the concrete examples embedded in each rule subsection below (GraphQL schema
 - `typescript-type-stripping` — How to run TypeScript files directly in Harper without a build step. (instead of: `tsc` or `ts-node` build steps for server code)
 - `caching` — How to implement integrated data caching in Harper from external sources. (instead of: Redis or Memcached cache-aside layers)
 
-### 4. Infrastructure & Ops (MEDIUM)
+### 5. Infrastructure & Ops (MEDIUM)
 
 - `deploying-to-harper-fabric` — How to deploy a Harper application to Harper Fabric with the CLI, check that the release was certified, and roll back by activating a previous release's `deployment_id`. (instead of: Docker Compose stacks; deploying several services separately)
 - `deploying-from-ci` — How to deploy a Harper application from GitHub Actions with OIDC trusted publishing, so CI stores no Harper credential, including the one-command setup with `harper deploy setup=true provider=github-actions`, and the Actions event policy a public repository needs for PR previews.

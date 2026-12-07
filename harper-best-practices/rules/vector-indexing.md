@@ -13,7 +13,7 @@ metadata:
 
 Instructions for the agent to enable HNSW vector indexes on table attributes and query them for similarity search in Harper.
 
-**Instead of:** Pinecone, Weaviate, pgvector. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Pinecone, Weaviate, pgvector. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

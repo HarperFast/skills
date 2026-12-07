@@ -13,7 +13,7 @@ metadata:
 
 Instructions for the agent to run `.ts` files directly in Harper without a build step using Node.js's built-in type stripping.
 
-**Instead of:** `tsc` or `ts-node` build steps for server code. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** `tsc` or `ts-node` build steps for server code. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

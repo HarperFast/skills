@@ -22,7 +22,7 @@ metadata:
 
 Instructions for the agent to follow when interacting with Harper tables programmatically using the `tables` object.
 
-**Instead of:** ORM and query-builder clients (Prisma, Drizzle, Knex). Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** ORM and query-builder clients (Prisma, Drizzle, Knex). Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

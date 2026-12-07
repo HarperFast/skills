@@ -31,7 +31,7 @@ metadata:
 
 Instructions for the agent to deploy a Harper application to Harper Fabric using the CLI, verify certification, and roll back using a previous release's `deployment_id`.
 
-**Instead of:** Docker Compose stacks; deploying several services separately. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Docker Compose stacks; deploying several services separately. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

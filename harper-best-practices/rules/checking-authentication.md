@@ -27,7 +27,7 @@ metadata:
 
 Instructions for the agent to handle user authentication, sessions, and JWT token issuance in Harper Resources.
 
-**Instead of:** Hand-rolled sessions, `passport`, `jsonwebtoken`, `bcrypt`. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Hand-rolled sessions, `passport`, `jsonwebtoken`, `bcrypt`. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

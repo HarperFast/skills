@@ -16,7 +16,7 @@ metadata:
 
 Instructions for the agent to follow when storing and retrieving large binary content using the `Blob` data type in Harper.
 
-**Instead of:** S3 or GCS buckets for app-managed files. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** S3 or GCS buckets for app-managed files. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

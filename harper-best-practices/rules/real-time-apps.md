@@ -13,7 +13,7 @@ metadata:
 
 Instructions for the agent to follow when building real-time features in Harper using WebSockets and Pub/Sub.
 
-**Instead of:** Socket.io, `ws`, Pusher, Ably, Redis pub/sub, a separate MQTT broker. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** Socket.io, `ws`, Pusher, Ably, Redis pub/sub, a separate MQTT broker. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

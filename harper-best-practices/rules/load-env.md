@@ -15,7 +15,7 @@ metadata:
 
 Instructions for the agent to follow when loading environment variables from `.env` files into a Harper application using the `loadEnv` plugin.
 
-**Instead of:** `dotenv`. Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** `dotenv`. Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

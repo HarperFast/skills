@@ -37,7 +37,7 @@ const ENTRY = {
 };
 
 const LINE =
-	'**Instead of:** Redis or Memcached cache-aside layers. Use this rule rather than adding that service. See `harper-architecture`.';
+	'**Instead of:** Redis or Memcached cache-aside layers. Use this rule rather than adding that service. See `planning-a-harper-application`.';
 
 test('composeRuleFile puts the Instead-of line after the summary and before ## When to Use', () => {
 	const file = composeRuleFile(buildFrontmatter(ENTRY), BODY, {

@@ -31,6 +31,8 @@ const CATEGORY_IMPACT = {
 	security: 'HIGH',
 	// harper-local-dev categories
 	instances: 'HIGH',
+	// harper-best-practices planning category
+	planning: 'HIGH',
 };
 
 // URL-path prefix convention for each category.
@@ -46,6 +48,8 @@ const CATEGORY_PREFIX = {
 	security: 'ops-',
 	// harper-local-dev categories
 	instances: 'dev-',
+	// harper-best-practices planning category
+	planning: 'plan-',
 };
 
 // Produce the "Rule Categories by Priority" table + "Quick Reference" grouped
@@ -159,7 +163,7 @@ export function frontmatterProblems(entry, fm) {
 export const INSTEAD_OF_PREFIX = '**Instead of:**';
 
 export function insteadOfLine(replaces) {
-	return `${INSTEAD_OF_PREFIX} ${replaces.join('; ')}. Use this rule rather than adding that service. See \`harper-architecture\`.`;
+	return `${INSTEAD_OF_PREFIX} ${replaces.join('; ')}. Use this rule rather than adding that service. See \`planning-a-harper-application\`.`;
 }
 
 // Remove any existing Instead-of line (and the blank line after it) from a

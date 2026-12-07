@@ -14,7 +14,7 @@ metadata:
 
 Instructions for the agent to follow when defining and querying relationships between tables in Harper using the `@relationship` directive.
 
-**Instead of:** ORM relations and join tables (Prisma, Drizzle, Sequelize). Use this rule rather than adding that service. See `harper-architecture`.
+**Instead of:** ORM relations and join tables (Prisma, Drizzle, Sequelize). Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 

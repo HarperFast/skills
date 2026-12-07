@@ -41,6 +41,7 @@ If your corporate network prevents the `skills` CLI from downloading the skills,
 
 Comprehensive guidelines for building, extending, and deploying Harper applications. Covers:
 
+- Planning an app as one component: which Harper feature replaces each common service (Postgres, Redis, Express, Socket.io, S3, Pinecone). Generated from the [Planning a Harper Application](https://docs.harper.fast/learn/developers/planning-a-harper-application) guide.
 - Schema design and relationships.
 - Automatic REST and WebSocket APIs.
 - Custom resources and table extensions.

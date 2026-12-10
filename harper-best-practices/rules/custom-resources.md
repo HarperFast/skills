@@ -7,8 +7,8 @@ metadata:
     - reference/v5/resources/overview.md#Custom External Data Source
     - reference/v5/resources/overview.md#Exporting Resources as Endpoints
     - reference/v5/components/javascript-environment.md#Module Formats
-  sourceCommit: d5093acc40fd0df19805919fca0add4a6487f41b
-  inputHash: bddc6269ae447489
+  sourceCommit: cddf258150e04a5a0f4cfc96b6ab6cf6897448f0
+  inputHash: 9c3fb78517da357c
 ---
 
 # Custom Resources
@@ -19,23 +19,23 @@ Instructions for the agent to follow when defining custom REST endpoints with Ja
 
 ## When to Use
 
-Apply this rule when creating custom HTTP endpoints in a Harper application, wrapping external APIs as resources, or registering endpoints programmatically. Use it whenever the built-in table endpoints are insufficient and business logic must live in a dedicated `Resource` class.
+Apply this rule when creating custom HTTP endpoints, wrapping external APIs, or registering programmatic routes in a Harper application. Use it any time business logic must live outside a standard table-backed resource, or when the URL path needs dynamic segments or a non-default shape.
 
 ## How It Works
 
-1. **Import `Resource` from `harper`**: Always import from the `harper` package rather than relying on globals.
+1. **Import `Resource` from `harper`**: Pull in the base class before extending it.
 
    ```javascript
    import { tables, Resource } from 'harper';
    ```
 
-   CommonJS alternative:
+   CommonJS is also supported:
 
    ```javascript
    const { tables, Resource } = require('harper');
    ```
 
-2. **Define a class that `extends Resource`**: Use `export class` so Harper exposes it as an endpoint. Implement HTTP methods as `static` methods on the class.
+2. **Define a class that `extends Resource`**: Declare HTTP handlers as `static` methods matching the HTTP verb (`get`, `put`, `post`, etc.). The `target` parameter carries path parameters and request context; `data` carries the request body.
 
    ```javascript
    export class CustomEndpoint extends Resource {
@@ -47,7 +47,7 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    }
    ```
 
-3. **Implement async methods for external APIs**: Use `static async` methods to fetch or write to external services.
+3. **Use `async` handlers to call external services**: Await fetch calls or other async operations inside `static` handler methods.
 
    ```javascript
    export class MyExternalData extends Resource {
@@ -63,12 +63,9 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    		});
    	}
    }
-
-   // Use as a cache source for a local table
-   tables.MyCache.sourcedFrom(MyExternalData);
    ```
 
-4. **Control the URL by choosing an export form**: The shape of the export determines the resulting URL path.
+4. **Export the class to expose it as an endpoint**: The export form controls the resulting URL. Use one of the following patterns:
 
    | Export form                                 | URL             | Notes                                                           |
    | ------------------------------------------- | --------------- | --------------------------------------------------------------- |
@@ -77,17 +74,11 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    | `export const bar = { 'foo-baz': Foo };`    | `/bar/foo-baz/` | Use object keys for lowercase, hyphens, or non-identifier URLs. |
    | `export { Foo as '/widget/:id' }`           | `/widget/:id`   | Rename the export to set the path directly.                     |
    | `static path = '/widget/:id'` (class field) | `/widget/:id`   | Declare path on the class; overrides the export name.           |
-   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration for dynamic paths.                    |
+   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration; useful when the path is dynamic.     |
 
    URL path matching is case-sensitive — `/Foo/` and `/foo/` are different endpoints.
 
-5. **Register programmatically when the path is dynamic**: Use `server.resources.set(` to register a resource without a static export.
-
-   ```javascript
-   server.resources.set('my-path', Foo);
-   ```
-
-6. **Declare path parameters using `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values are bound onto `target.<name>`.
+5. **Declare dynamic path segments with `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values bind onto `target.<name>`.
 
    ```javascript
    export class Widget extends Resource {
@@ -107,15 +98,29 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    }
    ```
 
-   - A leading `/` in `static path` makes the path root-relative (top-level), independent of the file's location.
-   - A leading `./` or bare name resolves relative to the component directory.
-   - A bare `*` (no name) binds under `target.wildcard`. A wildcard must be the final segment.
+   - A bare `*` (no name) binds under `target.wildcard`.
+   - A wildcard must be the final segment of the path.
+   - A leading `/` makes the path root-relative (top-level), independent of the file's location.
+   - A leading `./` or a bare name resolves relative to the component directory.
    - `static path` takes precedence over the export name.
-   - Exact and static paths always win over parameterized ones. Among parameterized routes, more specific paths win: a literal segment beats `:param`, which beats `*`, compared left to right.
+
+6. **Register programmatically with `server.resources.set(`** when the path is dynamic or cannot be expressed as a static export:
+
+   ```javascript
+   server.resources.set('my-path', Foo);
+   ```
+
+7. **Optionally use the resource as a cache source**: Wire an external resource as the source for a local table.
+
+   ```javascript
+   tables.MyCache.sourcedFrom(MyExternalData);
+   ```
+
+8. **Apply path resolution order**: Exact and static paths always win over parameterized ones. Among parameterized routes, more specific paths win — a literal segment beats a `:param`, which beats a `*` wildcard, compared left to right.
 
 ## Examples
 
-**Custom endpoint with external API wrapping and cache sourcing:**
+### Custom endpoint with external API and table cache source
 
 ```javascript
 import { tables, Resource } from 'harper';
@@ -138,12 +143,13 @@ export class MyExternalData extends Resource {
 tables.MyCache.sourcedFrom(MyExternalData);
 ```
 
-**Path parameters with `static path`:**
+### Path parameters with `static path`
 
 ```javascript
 import { Resource } from 'harper';
 
 export class Widget extends Resource {
+	// GET /widget/10/action/jump  ->  target.id === '10', target.action === 'jump'
 	static path = '/widget/:id/action/:action';
 	static get(target) {
 		return { id: target.id, action: target.action };
@@ -151,24 +157,23 @@ export class Widget extends Resource {
 }
 ```
 
-**Programmatic registration:**
+### Programmatic registration
 
 ```javascript
 import { Resource } from 'harper';
-import { server } from 'harper';
 
-class Foo extends Resource {
+export class MyEndpoint extends Resource {
 	static get(target) {
-		return { ok: true };
+		return { data: doSomething() };
 	}
 }
 
-server.resources.set('my-path', Foo);
+server.resources.set('my-path', MyEndpoint);
 ```
 
 ## Notes
 
-- Do not create conflicting exports between a schema definition and a JavaScript `Resource` implementation for the same table.
+- Do not create conflicting exports between a schema definition and a JavaScript class that extends the same table-backed resource.
 - Parameterized routes appear in the generated OpenAPI document as templated paths (e.g. `/widget/{id}/action/{action}`) and in MCP `resources/templates/list` as `{param}` URI templates.
 - When bundling for SSR with a tool like Vite, keep `harper` external so it resolves to the runtime: e.g. `ssr: { external: ['harper'] }` in `vite.config`.
-- For components in their own directory, run `npm link harper` to ensure typings match the running installation. All installed components have `harper` automatically linked.
+- Link the `harper` package in standalone component directories to ensure typings match the running installation: `npm link harper`. All installed components have `harper` automatically linked.

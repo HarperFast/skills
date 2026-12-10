@@ -2013,23 +2013,23 @@ Instructions for the agent to follow when defining custom REST endpoints with Ja
 
 #### When to Use
 
-Apply this rule when creating custom HTTP endpoints in a Harper application, wrapping external APIs as resources, or registering endpoints programmatically. Use it whenever the built-in table endpoints are insufficient and business logic must live in a dedicated `Resource` class.
+Apply this rule when creating custom HTTP endpoints, wrapping external APIs, or registering programmatic routes in a Harper application. Use it any time business logic must live outside a standard table-backed resource, or when the URL path needs dynamic segments or a non-default shape.
 
 #### How It Works
 
-1. **Import `Resource` from `harper`**: Always import from the `harper` package rather than relying on globals.
+1. **Import `Resource` from `harper`**: Pull in the base class before extending it.
 
    ```javascript
    import { tables, Resource } from 'harper';
    ```
 
-   CommonJS alternative:
+   CommonJS is also supported:
 
    ```javascript
    const { tables, Resource } = require('harper');
    ```
 
-2. **Define a class that `extends Resource`**: Use `export class` so Harper exposes it as an endpoint. Implement HTTP methods as `static` methods on the class.
+2. **Define a class that `extends Resource`**: Declare HTTP handlers as `static` methods matching the HTTP verb (`get`, `put`, `post`, etc.). The `target` parameter carries path parameters and request context; `data` carries the request body.
 
    ```javascript
    export class CustomEndpoint extends Resource {
@@ -2041,7 +2041,7 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    }
    ```
 
-3. **Implement async methods for external APIs**: Use `static async` methods to fetch or write to external services.
+3. **Use `async` handlers to call external services**: Await fetch calls or other async operations inside `static` handler methods.
 
    ```javascript
    export class MyExternalData extends Resource {
@@ -2057,12 +2057,9 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    		});
    	}
    }
-
-   // Use as a cache source for a local table
-   tables.MyCache.sourcedFrom(MyExternalData);
    ```
 
-4. **Control the URL by choosing an export form**: The shape of the export determines the resulting URL path.
+4. **Export the class to expose it as an endpoint**: The export form controls the resulting URL. Use one of the following patterns:
 
    | Export form                                 | URL             | Notes                                                           |
    | ------------------------------------------- | --------------- | --------------------------------------------------------------- |
@@ -2071,17 +2068,11 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    | `export const bar = { 'foo-baz': Foo };`    | `/bar/foo-baz/` | Use object keys for lowercase, hyphens, or non-identifier URLs. |
    | `export { Foo as '/widget/:id' }`           | `/widget/:id`   | Rename the export to set the path directly.                     |
    | `static path = '/widget/:id'` (class field) | `/widget/:id`   | Declare path on the class; overrides the export name.           |
-   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration for dynamic paths.                    |
+   | `server.resources.set('my-path', Foo);`     | `/my-path/`     | Programmatic registration; useful when the path is dynamic.     |
 
    URL path matching is case-sensitive — `/Foo/` and `/foo/` are different endpoints.
 
-5. **Register programmatically when the path is dynamic**: Use `server.resources.set(` to register a resource without a static export.
-
-   ```javascript
-   server.resources.set('my-path', Foo);
-   ```
-
-6. **Declare path parameters using `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values are bound onto `target.<name>`.
+5. **Declare dynamic path segments with `static path`**: Use `:name` for a single segment and `*name` as a catch-all. Matched values bind onto `target.<name>`.
 
    ```javascript
    export class Widget extends Resource {
@@ -2101,15 +2092,29 @@ Apply this rule when creating custom HTTP endpoints in a Harper application, wra
    }
    ```
 
-   - A leading `/` in `static path` makes the path root-relative (top-level), independent of the file's location.
-   - A leading `./` or bare name resolves relative to the component directory.
-   - A bare `*` (no name) binds under `target.wildcard`. A wildcard must be the final segment.
+   - A bare `*` (no name) binds under `target.wildcard`.
+   - A wildcard must be the final segment of the path.
+   - A leading `/` makes the path root-relative (top-level), independent of the file's location.
+   - A leading `./` or a bare name resolves relative to the component directory.
    - `static path` takes precedence over the export name.
-   - Exact and static paths always win over parameterized ones. Among parameterized routes, more specific paths win: a literal segment beats `:param`, which beats `*`, compared left to right.
+
+6. **Register programmatically with `server.resources.set(`** when the path is dynamic or cannot be expressed as a static export:
+
+   ```javascript
+   server.resources.set('my-path', Foo);
+   ```
+
+7. **Optionally use the resource as a cache source**: Wire an external resource as the source for a local table.
+
+   ```javascript
+   tables.MyCache.sourcedFrom(MyExternalData);
+   ```
+
+8. **Apply path resolution order**: Exact and static paths always win over parameterized ones. Among parameterized routes, more specific paths win — a literal segment beats a `:param`, which beats a `*` wildcard, compared left to right.
 
 #### Examples
 
-**Custom endpoint with external API wrapping and cache sourcing:**
+##### Custom endpoint with external API and table cache source
 
 ```javascript
 import { tables, Resource } from 'harper';
@@ -2132,12 +2137,13 @@ export class MyExternalData extends Resource {
 tables.MyCache.sourcedFrom(MyExternalData);
 ```
 
-**Path parameters with `static path`:**
+##### Path parameters with `static path`
 
 ```javascript
 import { Resource } from 'harper';
 
 export class Widget extends Resource {
+	// GET /widget/10/action/jump  ->  target.id === '10', target.action === 'jump'
 	static path = '/widget/:id/action/:action';
 	static get(target) {
 		return { id: target.id, action: target.action };
@@ -2145,27 +2151,26 @@ export class Widget extends Resource {
 }
 ```
 
-**Programmatic registration:**
+##### Programmatic registration
 
 ```javascript
 import { Resource } from 'harper';
-import { server } from 'harper';
 
-class Foo extends Resource {
+export class MyEndpoint extends Resource {
 	static get(target) {
-		return { ok: true };
+		return { data: doSomething() };
 	}
 }
 
-server.resources.set('my-path', Foo);
+server.resources.set('my-path', MyEndpoint);
 ```
 
 #### Notes
 
-- Do not create conflicting exports between a schema definition and a JavaScript `Resource` implementation for the same table.
+- Do not create conflicting exports between a schema definition and a JavaScript class that extends the same table-backed resource.
 - Parameterized routes appear in the generated OpenAPI document as templated paths (e.g. `/widget/{id}/action/{action}`) and in MCP `resources/templates/list` as `{param}` URI templates.
 - When bundling for SSR with a tool like Vite, keep `harper` external so it resolves to the runtime: e.g. `ssr: { external: ['harper'] }` in `vite.config`.
-- For components in their own directory, run `npm link harper` to ensure typings match the running installation. All installed components have `harper` automatically linked.
+- Link the `harper` package in standalone component directories to ensure typings match the running installation: `npm link harper`. All installed components have `harper` automatically linked.
 
 ### 4.2 Extending Tables
 
@@ -2273,11 +2278,11 @@ Instructions for the agent to follow when interacting with Harper tables program
 
 #### When to Use
 
-Apply this rule when writing server-side Harper code that reads, writes, queries, or transacts against tables directly — for example, in resource handlers, background jobs, timers, or SSR entry points. Use it whenever you need to construct a query with `conditions`, `sort`, `select`, `limit`, or `offset`, or when you need explicit transaction control via `transaction()`.
+Apply this rule when writing server-side Harper code that reads, writes, queries, or transacts against tables defined in `schema.graphql`. Use it whenever you need to call `search(`, `addTo`, `select`, `sort`, `transaction()`, or other Resource API methods directly in JavaScript/TypeScript rather than through REST or GraphQL endpoints.
 
 #### How It Works
 
-1. **Import `tables` from `harper`**: Access tables defined in `schema.graphql` as properties of the `tables` object. Each property is the table class implementing the Resource API.
+1. **Import `tables` from `harper`**: Access each table defined in `schema.graphql` as a property of the `tables` object. The table class implements the Resource API.
 
    ```javascript
    import { tables, transaction } from 'harper';
@@ -2291,25 +2296,28 @@ Apply this rule when writing server-side Harper code that reads, writes, queries
    npm link harper
    ```
 
-2. **Define your schema with `@table`**: Every type you want to access via `tables` must be declared with `@table` in `schema.graphql`. Mark attributes you intend to sort or filter on efficiently with `@indexed`.
+   When bundling for SSR (e.g. Vite), keep `harper` external so it resolves to the runtime:
+
+   ```javascript
+   // vite.config
+   ssr: {
+   	external: ['harper'];
+   }
+   ```
+
+2. **Define your schema with `@table` and `@indexed`**: Tables must be declared in `schema.graphql`. Mark attributes you intend to sort or filter efficiently with `@indexed`.
 
    ```graphql
    type Product @table {
    	id: Long @primaryKey
    	name: String
-   	price: Float
+   	price: Float @indexed
    }
    ```
 
-3. **Use CRUD methods on the table class**: Call `create`, `patch`, `get`, `put`, and `update` directly on the table class.
+3. **Understand the authorization boundary**: Calls through `tables` and `databases` run in a trusted server-side context and do not automatically apply the target table's role permissions. To enforce authorization, set `checkPermission: true` on the query and pass the authenticated `context` as the second argument to `search()` or `get()`. Harper then authorizes the read using `context.user`, including table, selected-property, and full-text source-field permissions.
 
-   ```javascript
-   const created = await Product.create({ name: 'Shirt', price: 9.5 });
-   await Product.patch(created.id, { price: Math.round(created.price * 0.8 * 100) / 100 });
-   const record = await Product.get(created.id);
-   ```
-
-4. **Query with `search(`**: Pass a Query object to `Product.search(query)`. The method returns an async iterable. If order doesn't matter, omit `sort` entirely and `search({})` will iterate without an index requirement.
+4. **Query records with `search(`**: Pass a query object with `conditions`, `sort`, `limit`, `offset`, `select`, and other options. `search(` returns an async iterable. If order doesn't matter, omit `sort` entirely and `search({})` will iterate without an index requirement.
 
    ```javascript
    const query = {
@@ -2320,71 +2328,55 @@ Apply this rule when writing server-side Harper code that reads, writes, queries
    }
    ```
 
-5. **Build `conditions`**: Each entry in the `conditions` array is a condition object. Compose nested and top-level conditions using the properties below.
+5. **Build `conditions`**: Each condition is an object with `attribute`, `value`, and `comparator`. Nest conditions using a `conditions` array with an `operator`.
 
-   | Property                   | Description                                                                                                                                                                                                                                                                                                         |
-   | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `attribute`                | Property name, or array for chained/joined properties (e.g. `['brand', 'name']`)                                                                                                                                                                                                                                    |
-   | `value`                    | The value to match                                                                                                                                                                                                                                                                                                  |
-   | `comparator`               | `equals` (default), `greater_than`, `greater_than_equal`, `less_than`, `less_than_equal`, `starts_with`, `contains`, `ends_with`, `between`, `not_equal`, or a full-text comparator (`matches`, `matches_all`, `matches_phrase`, `matches_prefix`, `matches_fuzzy`, `matches_fuzzy_prefix`, and their `not_` forms) |
-   | `conditions`               | Nested conditions array; with `attribute`, conditions on the related table one related record must meet                                                                                                                                                                                                             |
-   | `operator`                 | `and` (default) or `or` for the nested `conditions`                                                                                                                                                                                                                                                                 |
-   | `fields`                   | Full-text source fields to search                                                                                                                                                                                                                                                                                   |
-   | `boost`                    | Optional full-text score multiplier (`number`, default `1`)                                                                                                                                                                                                                                                         |
-   | `should`                   | Optional nonempty array of additional scoring clauses                                                                                                                                                                                                                                                               |
-   | `fuzzyDistance`            | Integer edit distance for a fuzzy condition                                                                                                                                                                                                                                                                         |
-   | `fuzzyTranspositions`      | Boolean controlling whether adjacent transpositions count as one edit                                                                                                                                                                                                                                               |
-   | `includeHighlights`        | Include configured full-text highlights                                                                                                                                                                                                                                                                             |
-   | `maxIndexLagMilliseconds`  | Maximum accepted full-text index lag                                                                                                                                                                                                                                                                                |
-   | `waitForIndexMilliseconds` | Time to wait for acceptable full-text coverage                                                                                                                                                                                                                                                                      |
+   | Property                   | Description                                                                                                                                                                                                                                                                                                        |
+   | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+   | `attribute`                | Property name, or array for chained/joined properties (e.g. `['brand', 'name']`)                                                                                                                                                                                                                                   |
+   | `value`                    | The value to match                                                                                                                                                                                                                                                                                                 |
+   | `comparator`               | `equals` (default), `greater_than`, `greater_than_equal`, `less_than`, `less_than_equal`, `starts_with`, `contains`, `ends_with`, `between`, `not_equal`, or a full-text comparator (`matches`, `matches_all`, `matches_phrase`, `matches_prefix`, `matches_fuzzy`, `matches_fuzzy_prefix`) and their `not_` forms |
+   | `conditions`               | Nested conditions array; with `attribute`, conditions on the related table that one related record must meet (no `comparator` or `value`)                                                                                                                                                                          |
+   | `operator`                 | `and` (default) or `or` for the nested `conditions`                                                                                                                                                                                                                                                                |
+   | `fields`                   | Full-text source fields to search; every name must belong to the selected full-text index                                                                                                                                                                                                                          |
+   | `boost`                    | Optional full-text score multiplier (`number`, default `1`)                                                                                                                                                                                                                                                        |
+   | `should`                   | Optional nonempty array of additional scoring clauses                                                                                                                                                                                                                                                              |
+   | `fuzzyDistance`            | Integer edit distance for a fuzzy condition, including negated forms                                                                                                                                                                                                                                               |
+   | `fuzzyTranspositions`      | Boolean controlling whether adjacent transpositions count as one edit on a fuzzy condition                                                                                                                                                                                                                         |
+   | `includeHighlights`        | Include configured full-text highlights                                                                                                                                                                                                                                                                            |
+   | `maxIndexLagMilliseconds`  | Maximum accepted full-text index lag                                                                                                                                                                                                                                                                               |
+   | `waitForIndexMilliseconds` | Time to wait for acceptable full-text coverage                                                                                                                                                                                                                                                                     |
 
-   Nested conditions example:
+6. **Use `select` to shape results**: Pass an array of property names, nested objects for relationships, or a string for a single property.
+
+   ```javascript
+   // Flat select
+   Product.search({ select: ['name', 'price'] });
+
+   // Nested relationship select
+   Book.get({ id: 42, select: ['id', 'title', { name: 'author', select: ['name'] }] });
+   ```
+
+   Special `select` properties:
+   - `$id` — returns the primary key regardless of its name
+   - `$updatedtime` — returns the last-updated timestamp
+   - `$distance` — returns computed vector distance
+   - `$score` — returns BM25 relevance score for full-text queries
+   - `$highlights` — returns full-text fragments and matching spans
+
+7. **Apply `sort`**: Provide a sort object with `attribute`, optional `descending`, and optional `next` for secondary sort. The sort `attribute` must be `@indexed`, or at least one `conditions` entry must be present.
 
    ```javascript
    Product.search({
-   	conditions: [
-   		{ attribute: 'price', comparator: 'less_than', value: 100 },
-   		{
-   			operator: 'or',
-   			conditions: [
-   				{ attribute: 'rating', comparator: 'greater_than', value: 4 },
-   				{ attribute: 'featured', value: true },
-   			],
-   		},
-   	],
+   	conditions: [{ attribute: 'price', comparator: 'greater_than', value: 0 }],
+   	sort: { attribute: 'price', descending: true, next: { attribute: 'id' } },
    });
    ```
 
-   Chained attribute reference (relationship traversal):
-
-   ```javascript
-   Product.search({ conditions: [{ attribute: ['brand', 'name'], value: 'Harper' }] });
-   ```
-
-6. **Apply `select`**: Specify which properties to return. Use an array of names, a nested object for related records, or a string for a single property.
-
-   ```javascript
-   // Partial related record
-   const book = await Book.get({
-   	id: 42,
-   	select: ['id', 'title', { name: 'author', select: ['name'] }],
-   });
-
-   // Nested relationships
-   select: [
-   	'id',
-   	'name',
-   	{ name: 'segments', select: ['id', 'name', { name: 'client', select: ['id', 'name'] }] },
-   ];
-   ```
-
-   Special `select` properties: `$id`, `$updatedtime`, `$distance`, `$score`, `$highlights`.
-
-7. **Apply `sort`**: Provide a sort object with `attribute`, optional `descending`, and optional `next` for tie-breaking. The sort `attribute` must be `@indexed`, or at least one `conditions` entry must be present — otherwise Harper throws:
+   If the sort attribute is not `@indexed` and no conditions are provided, Harper throws:
 
    > `HdbError: <attribute> is not indexed and not combined with any other conditions`
 
-   To iterate a whole table in primary-key order, add an open-ended condition:
+   To iterate a whole table in primary-key order, add an open-ended range condition:
 
    ```javascript
    Product.search({
@@ -2393,13 +2385,7 @@ Apply this rule when writing server-side Harper code that reads, writes, queries
    });
    ```
 
-   | Property     | Description                                              |
-   | ------------ | -------------------------------------------------------- |
-   | `attribute`  | Property name or array for chained relationship property |
-   | `descending` | Sort descending if `true` (default: `false`)             |
-   | `next`       | Secondary sort to resolve ties (same structure)          |
-
-8. **Paginate with `limit` and `offset`**: Set `limit` to cap the number of returned records and `offset` to skip records for pagination.
+8. **Paginate with `limit` and `offset`**:
 
    ```javascript
    Product.search({
@@ -2409,76 +2395,83 @@ Apply this rule when writing server-side Harper code that reads, writes, queries
    });
    ```
 
-9. **Debug with `explain`**: Set `explain: true` on the query to return conditions reordered as Harper will execute them.
+9. **Debug with `explain` and `enforceExecutionOrder`**:
+   - Set `explain: true` to return conditions reordered as Harper will execute them.
+   - Set `enforceExecutionOrder: true` to force conditions to execute in the order supplied, disabling Harper's automatic re-ordering optimization.
 
-   ```javascript
-   Product.search({ conditions: [...], explain: true });
-   ```
-
-10. **Control execution order with `enforceExecutionOrder`**: Set `enforceExecutionOrder: true` to force conditions to execute in the order supplied, disabling Harper's automatic re-ordering optimization.
+10. **Mutate records with `addTo`**: Use `addTo` on a mutable Resource instance for CRDT-safe concurrent incrementation across threads and nodes.
 
     ```javascript
-    Product.search({ conditions: [...], enforceExecutionOrder: true });
+    const product = await Product.update(32);
+    product.addTo('quantity', -1); // decrement safely across nodes
+    product.save();
     ```
 
-11. **Use `addTo` for concurrent-safe numeric updates**: Call `addTo` on a mutable Resource instance to increment or decrement a property using CRDT incrementation — safe across threads and nodes.
+11. **Wrap background work in `transaction()`**: For code running outside a natural request context (timers, background jobs), wrap writes in `transaction()`. Always `await` it and `catch` errors.
 
     ```javascript
-    const record = await Product.update(32);
-    record.addTo('quantity', -1); // decrement safely across nodes
-    ```
-
-12. **Wrap background work in `transaction()`**: Use `transaction()` explicitly when code runs outside a natural transaction context (timers, background jobs). Always `await` the call and `catch` errors. Guard against overlapping runs.
-
-    ```javascript
-    import { isMainThread } from 'node:worker_threads';
-    import { tables, transaction } from 'harper';
-    const { MyTable } = tables;
-
-    if (isMainThread) {
-    	let running = false;
-    	setInterval(async () => {
-    		if (running) return;
-    		running = true;
-    		try {
-    			let data = await (await fetch('https://example.com/data')).json();
-    			await transaction(async (txn) => {
-    				for (let item of data) {
-    					await MyTable.put(item, txn);
-    				}
-    			});
-    		} catch (error) {
-    			logger.error('hourly import failed', error);
-    		} finally {
-    			running = false;
-    		}
-    	}, 3600000);
-    }
+    await transaction(async (txn) => {
+    	for (let item of data) {
+    		await MyTable.put(item, txn);
+    	}
+    });
     ```
 
     The `txn` object exposes:
 
-    | Member                | Type            | Description                                            |
-    | --------------------- | --------------- | ------------------------------------------------------ |
-    | `commit()`            | `() => Promise` | Commits the current transaction                        |
-    | `abort()`             | `() => void`    | Aborts the transaction and resets it                   |
-    | `resetReadSnapshot()` | `() => void`    | Resets the read snapshot to the latest committed state |
-    | `timestamp`           | `number`        | Timestamp associated with the current transaction      |
+    | Member                | Description                                            |
+    | --------------------- | ------------------------------------------------------ |
+    | `commit()`            | Commits the current transaction                        |
+    | `abort()`             | Aborts the transaction and resets it                   |
+    | `resetReadSnapshot()` | Resets the read snapshot to the latest committed state |
+    | `timestamp`           | Timestamp associated with the current transaction      |
 
-13. **Understand atomicity boundaries**: Transactions span a single database. All tables within the same database share one transactional context — reads return a consistent snapshot and writes are committed atomically. Tables in different databases each get their own transaction with no cross-database atomicity guarantee.
-
-14. **Keep `harper` external when bundling for SSR**: In `vite.config`, mark `harper` as external so it resolves to the runtime rather than being bundled.
-
-    ```javascript
-    // vite.config
-    ssr: {
-    	external: ['harper'];
-    }
-    ```
+    Transactions span a single database. All tables within the same database share a single transactional context, providing atomicity for writes across multiple tables. There is no cross-database atomicity guarantee.
 
 #### Examples
 
-##### Relationship group — one related record must meet all conditions
+##### Basic CRUD and query
+
+```javascript
+import { tables } from 'harper';
+const { Product } = tables;
+
+// Create
+const created = await Product.create({ name: 'Shirt', price: 9.5 });
+
+// Patch
+await Product.patch(created.id, { price: Math.round(created.price * 0.8 * 100) / 100 });
+
+// Get by primary key
+const record = await Product.get(created.id);
+
+// Query with conditions
+const query = {
+	conditions: [{ attribute: 'price', comparator: 'less_than', value: 8.0 }],
+};
+for await (const record of Product.search(query)) {
+	// process record
+}
+```
+
+##### Nested conditions with `operator`
+
+```javascript
+Product.search({
+	conditions: [
+		{ attribute: 'price', comparator: 'less_than', value: 100 },
+		{
+			operator: 'or',
+			conditions: [
+				{ attribute: 'rating', comparator: 'greater_than', value: 4 },
+				{ attribute: 'featured', value: true },
+			],
+		},
+	],
+});
+```
+
+##### Relationship group (one related record must meet all conditions)
 
 ```javascript
 const brands = [];
@@ -2498,35 +2491,35 @@ for await (const brand of Brand.search({
 }
 ```
 
-##### Nested select with constraints (sort, limit, offset on related records)
+##### Background job with `transaction()`
 
 ```javascript
-const brand = await Brand.get({
-	id: 42,
-	select: [
-		'id',
-		{
-			name: 'products',
-			conditions: [{ attribute: 'price', comparator: 'greater_than_equal', value: 30 }],
-			sort: { attribute: 'price' },
-			offset: 0,
-			limit: 1,
-			select: ['id', 'price'],
-		},
-	],
-});
-```
+import { isMainThread } from 'node:worker_threads';
+import { tables, transaction } from 'harper';
+const { MyTable } = tables;
 
-##### CRDT increment with `addTo`
-
-```javascript
-static async post(target, data) {
-  const record = await this.update(target.id);
-  record.addTo('quantity', -1); // decrement safely across nodes
+if (isMainThread) {
+	let running = false;
+	setInterval(async () => {
+		if (running) return; // the previous run has not committed yet
+		running = true;
+		try {
+			let data = await (await fetch('https://example.com/data')).json();
+			await transaction(async (txn) => {
+				for (let item of data) {
+					await MyTable.put(item, txn);
+				}
+			});
+		} catch (error) {
+			logger.error('hourly import failed', error);
+		} finally {
+			running = false;
+		}
+	}, 3600000); // every hour
 }
 ```
 
-##### SSR entry point reading from `tables`
+##### SSR with Vite
 
 ```typescript
 import { tables } from 'harper';
@@ -2537,14 +2530,18 @@ export async function render(url: string): Promise<string> {
 }
 ```
 
+Set `ssr: { external: ['harper'] }` in `vite.config` to keep `harper` external.
+
 #### Notes
 
 - Calls through `tables` and `databases` run in a trusted server-side context and do not automatically apply the target table's role permissions. To enforce authorization, set `checkPermission: true` on the query and pass the authenticated `context` as the second argument to `search()` or `get()`. Harper then authorizes the read using `context.user`, including table, selected-property, and full-text source-field permissions.
-- Programmatic `update`, `patch`, and `delete` operate on live data. Scope destructive operations with specific `conditions`, validate the affected set before writing, and gate them behind authorization controls.
-- Sorting by bare `@primaryKey` alone (no conditions) triggers `HdbError: <attribute> is not indexed and not combined with any other conditions` because the primary key uses its own primary store rather than a secondary index. Add an open-ended range condition or pass `allowFullScan: true`.
-- If `transaction()` is called with a context that already has an active transaction, it reuses that transaction and executes the callback immediately — making it safe to call defensively.
-- Use `npm link harper` for components in their own directory to ensure typings match the running installation. All installed components have `harper` automatically linked.
-- In `vite.config`, set `ssr: { external: ['harper'] }` to prevent bundling the `harper` package and ensure it resolves to the live runtime.
+- Scope destructive `update`, `patch`, and `delete` calls with specific `conditions` and validate the affected set before writing. These operations act on live data and are not easily reversible.
+- `transaction()` is safe to call defensively: if a transaction is already active on the context, it reuses it and executes the callback immediately.
+- Writes across tables in the same database are committed with atomicity; cross-database writes have no atomicity guarantee.
+- `addTo` is CRDT-safe for concurrent updates. Multiple `addTo` calls on the same property within one transaction fold into a single operand.
+- `resetReadSnapshot()` on the `txn` object refreshes the read view to the latest committed state mid-transaction.
+- Use `enforceExecutionOrder: true` only for debugging; it disables Harper's query optimizer.
+- Bare `@primaryKey` is treated as not indexed for sort purposes. Sorting by primary key alone with no conditions triggers the `HdbError: <attribute> is not indexed and not combined with any other conditions` error. Add a condition or use `allowFullScan: true`.
 
 ### 4.4 TypeScript Type Stripping in Harper
 
@@ -3701,11 +3698,11 @@ Instructions for the agent to follow when implementing structured logging in Har
 
 #### When to Use
 
-Apply this rule whenever writing Harper application or plugin code that needs to emit log entries, tag log output by component, capture existing `console.log` calls, or report component health status. Use it when configuring or extending observability in any JavaScript component running inside Harper.
+Apply this rule whenever writing Harper JavaScript components that need diagnostic output, structured log entries, or operational status reporting. Use it when porting existing code that uses `console.log` to Harper's native logging system, or when adding observability to custom resources, plugins, or scheduled tasks.
 
 #### How It Works
 
-1. **Use the `logger` global directly** — `logger` is available in all JavaScript components without any imports. Call the method matching the desired severity level:
+1. **Use the `logger` global directly**: `logger` is available in all JavaScript components without any imports. Call log-level methods directly on it. All methods are always defined on `MainLogger`. Only entries at or above the configured `logging.level` (or `logging.external.level`) are written to `hdb.log`.
 
    ```javascript
    logger.trace('detailed trace message');
@@ -3717,9 +3714,7 @@ Apply this rule whenever writing Harper application or plugin code that needs to
    logger.notify('server is ready');
    ```
 
-   Only entries at or above the configured `logging.level` (or `logging.external.level`) are written to `hdb.log`.
-
-2. **Create a tagged logger with `withTag(`** — Call `logger.withTag(tag)` once per module or class and reuse the returned `TaggedLogger`. Because `TaggedLogger` methods for disabled levels are `null`, always use optional chaining (`?.`) when calling them:
+2. **Create tagged loggers with `withTag(`**: Call `logger.withTag(tag)` once per module or class and reuse the result. This returns a `TaggedLogger` that prefixes every entry with the given tag. Because `TaggedLogger` binds to the configured log level at creation time, methods for disabled levels are `null` — always use optional chaining (`?.`) when calling them.
 
    ```javascript
    const log = logger.withTag('my-resource');
@@ -3729,13 +3724,7 @@ Apply this rule whenever writing Harper application or plugin code that needs to
    log.error?.('Failed to update record', err);
    ```
 
-   Tagged entries appear in `hdb.log` with the tag in the header:
-
-   ```
-   2023-03-09T14:25:05.269Z [info] [my-resource]: Updating record
-   ```
-
-3. **Understand the `MainLogger` vs `TaggedLogger` interfaces** — `logger` is a `MainLogger` with all methods always defined and a `withTag()` method. `TaggedLogger` has the same log-level methods but they may be `null`, and it does **not** have a `withTag()` method:
+3. **Understand the `MainLogger` interface**: `MainLogger` always has all methods defined and exposes `withTag()` and `status()`.
 
    ```typescript
    interface MainLogger {
@@ -3749,7 +3738,11 @@ Apply this rule whenever writing Harper application or plugin code that needs to
    	withTag(tag: string): TaggedLogger;
    	status(options: StatusOptions): StatusLogger;
    }
+   ```
 
+4. **Understand the `TaggedLogger` interface**: Methods may be `null` when their level is below the configured threshold. `TaggedLogger` does not have a `withTag()` method.
+
+   ```typescript
    interface TaggedLogger {
    	trace: ((...messages: any[]) => void) | null;
    	debug: ((...messages: any[]) => void) | null;
@@ -3762,22 +3755,16 @@ Apply this rule whenever writing Harper application or plugin code that needs to
    }
    ```
 
-4. **Enable console capture when porting existing code** — When `logging.console: true` is set, writes via `console.log`, `console.warn`, `console.error`, etc. are appended verbatim to `hdb.log`. Captured lines bypass `logger`'s level filter. Prefer `logger` directly in production code so that level filtering and tagging apply; console capture is intended for porting existing code and debugging.
+5. **Report operational status with `status()`**: Use `status()` to record the current state of a component so monitoring can read it via `get_status`. Chain a log method to write the log entry and set the status simultaneously. Report status only when state changes, not on every request.
 
-5. **Report component status with `status()`** — Call `logger.status(options)` or `taggedLogger.status(options)` and chain a log method to write a log entry and set a status in one call. Report status only when state changes, not on every request:
-
-   ```javascript
-   logger.status({ resolves: 'orders.upstream' }).info('Upstream accepting orders again');
-   logger.status({ problem: 'orders.upstream' }).error('Upstream rejecting orders');
+   ```typescript
+   interface StatusOptions {
+   	problem?: string; // status key to report a problem on
+   	resolves?: string; // status key to set back to healthy
+   	expires?: number; // seconds until a `problem` report returns to healthy
+   	level?: string; // log level when no log method is chained; default 'error'
+   }
    ```
-
-   To set a status without writing a log entry, chain nothing:
-
-   ```javascript
-   logger.status({ problem: 'orders.backlog', level: 'warn', expires: 60 });
-   ```
-
-   `StatusLogger` methods are never `null`, even on a `TaggedLogger`. The status is recorded whether or not the log entry is written.
 
    | Log method chained                         | Status set |
    | ------------------------------------------ | ---------- |
@@ -3785,9 +3772,17 @@ Apply this rule whenever writing Harper application or plugin code that needs to
    | `warn`, `notify`, `info`, `debug`, `trace` | `warning`  |
    | any method, with `resolves`                | `healthy`  |
 
-6. **Name status keys by component** — Use dot-separated keys starting with your component name (e.g., `my-app.queue`) so the component tree shows them under your component. Each dot adds a level to the tree. A `problem` key stays until a `resolves` call replaces it, or use `expires` (seconds) for conditions that recover on their own.
+   To set a status without writing a log entry, chain nothing:
 
-7. **Know the log levels** — From most verbose to least:
+   ```javascript
+   logger.status({ problem: 'orders.backlog', level: 'warn', expires: 60 });
+   ```
+
+6. **Name status keys by component**: Start the key with your component's name (e.g., `my-app.queue`). Each dot adds a level to the component tree. The same key name is shared across all components and threads — two components reporting `queue` write the same entry.
+
+7. **Enable console capture when needed**: When `logging.console: true` is set, writes to `process.stdout` and `process.stderr` — including anything written via `console.log`, `console.warn`, `console.error`, etc. — are also written verbatim to the Harper log file. Captured lines do not pass through `logger`'s level filter. Prefer `logger` directly in production code so that level filtering and tagging apply. Console capture is intended for porting existing code and debugging.
+
+8. **Know the log levels**: The default log level is `warn`. Setting a level includes that level and all more-severe levels.
 
    | Level    | Description                                                          |
    | -------- | -------------------------------------------------------------------- |
@@ -3799,11 +3794,9 @@ Apply this rule whenever writing Harper application or plugin code that needs to
    | `fatal`  | Critical errors causing process termination.                         |
    | `notify` | Important operational milestones. Always logged regardless of level. |
 
-   The default log level is `warn`. Setting a level includes that level and all more-severe levels.
-
 #### Examples
 
-##### Basic logging with `logger`
+##### Basic logging in a Resource
 
 ```javascript
 export class MyResource extends Resource {
@@ -3855,7 +3848,12 @@ export class MyResource extends Resource {
 }
 ```
 
-##### Status reporting with state tracking
+Tagged entries appear in `hdb.log` with the tag included:
+
+- Log entry format for `logger`: `<timestamp> [<level>] [<thread>/<id>]: <message>`
+- Log entry format for `TaggedLogger`: `<timestamp> [<level>] [<tag>]: <message>`
+
+##### Status reporting with `status()`
 
 ```javascript
 let upstreamFailing = false;
@@ -3882,16 +3880,13 @@ export async function submitOrder(order) {
 
 - All log output is written to `<ROOTPATH>/log/hdb.log` (default: `~/hdb/log/hdb.log`).
 - Each log entry follows the format: `<timestamp> [<thread>/<id>] [<level>] ...[<tags>]: <message>`
-- Log entry format for `logger`: `<timestamp> [<level>] [<thread>/<id>]: <message>`
-- Log entry format for `TaggedLogger`: `<timestamp> [<level>] [<tag>]: <message>`
-- To also log to `stdout`/`stderr`, set `logging.stdStreams: true`. When enabled, run Harper in the foreground (`harper`, not `harper start`).
-- `console.log` output is only forwarded to `hdb.log` when `logging.console: true` is set; it is not filtered by log level.
-- `TaggedLogger` does not have a `withTag()` method — only `MainLogger` does.
-- Always use `?.` optional chaining on `TaggedLogger` methods; they may be `null` for levels below the configured threshold.
-- `StatusLogger` methods are never `null` and are safe to call without `?.`.
-- Under `strictNullChecks`, call `status` as `logger.status!(...)` since the exported TypeScript `Logger` type declares it optional.
-- Pass only text and errors safe to display publicly to `status()` — never tokens, passwords, or record contents, as anyone who can call `get_status` reads both the message and the error.
-- Status keys are per-thread; a `resolves` call clears the key only on the calling thread.
+- By default, logs are written only to the log file. To also log to `stdout`/`stderr`, set `logging.stdStreams: true`. When enabled, run Harper in the foreground (`harper`, not `harper start`).
+- `console.log` output is only forwarded to the log file when `logging.console: true` is set; it is not filtered by log level.
+- `StatusLogger` methods are never `null`, even on a `TaggedLogger`. The status is recorded whether or not the log entry is written.
+- Under `strictNullChecks`, call `status` as `logger.status!(...)` since the exported TypeScript `Logger` type declares `status` optional.
+- Use `expires` for events that recover on their own; use `resolves` for conditions your code can detect ending.
+- Never pass tokens, passwords, or record contents to `status()` — anyone who can call `get_status` reads both the message and the error.
+- `TaggedLogger` does not have a `withTag()` method; only `MainLogger` does.
 
 ### 5.7 Load Environment Variables with loadEnv
 

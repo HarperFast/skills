@@ -8,19 +8,19 @@ metadata:
   sources:
     - reference/v5/logging/overview.md
     - reference/v5/logging/api.md
-  sourceCommit: b7fbddadd42eb4487190b650a9abc4bcfeef5819
-  inputHash: 46cd384598304e3b
+  sourceCommit: cddf258150e04a5a0f4cfc96b6ab6cf6897448f0
+  inputHash: 532e85d5b90a805b
 ---
 
-# Harper Logging
+# Logging in Harper
 
-Instructions for the agent to follow when implementing logging in Harper applications, including direct logger usage, tagged loggers, and console capture behavior.
+Instructions for the agent to follow when implementing structured logging in Harper applications, including direct logger usage, tagged loggers, console capture, and status reporting.
 
 **Instead of:** Separate log shippers for app logs (pino or winston transports). Use this rule rather than adding that service. See `planning-a-harper-application`.
 
 ## When to Use
 
-Apply this rule when writing any JavaScript component, plugin, or resource that needs to emit structured log entries, filter logs by component, or capture existing `console.log` output into Harper's log system. Use it whenever you need to understand log levels, log entry format, or the `logger` global API.
+Apply this rule whenever writing Harper application or plugin code that needs to emit log entries, tag log output by component, capture existing `console.log` calls, or report component health status. Use it when configuring or extending observability in any JavaScript component running inside Harper.
 
 ## How It Works
 
@@ -38,23 +38,23 @@ Apply this rule when writing any JavaScript component, plugin, or resource that 
 
    Only entries at or above the configured `logging.level` (or `logging.external.level`) are written to `hdb.log`.
 
-2. **Create a tagged logger with `withTag(`** — Call `logger.withTag(tag)` once per module or class to get a `TaggedLogger` scoped to that tag. This prefixes every log entry with the tag, making log output filterable by component.
+2. **Create a tagged logger with `withTag(`** — Call `logger.withTag(tag)` once per module or class and reuse the returned `TaggedLogger`. Because `TaggedLogger` methods for disabled levels are `null`, always use optional chaining (`?.`) when calling them:
 
    ```javascript
    const log = logger.withTag('my-resource');
-   ```
 
-   Because `TaggedLogger` methods for disabled levels are `null`, always use optional chaining (`?.`) when calling them:
-
-   ```javascript
    log.debug?.('Fetching record', { id });
    log.warn?.('Record not found', { id });
    log.error?.('Failed to update record', err);
    ```
 
-   `TaggedLogger` does not have a `withTag()` method.
+   Tagged entries appear in `hdb.log` with the tag in the header:
 
-3. **Understand the interface contracts** — `MainLogger` always has all methods defined:
+   ```
+   2023-03-09T14:25:05.269Z [info] [my-resource]: Updating record
+   ```
+
+3. **Understand the `MainLogger` vs `TaggedLogger` interfaces** — `logger` is a `MainLogger` with all methods always defined and a `withTag()` method. `TaggedLogger` has the same log-level methods but they may be `null`, and it does **not** have a `withTag()` method:
 
    ```typescript
    interface MainLogger {
@@ -66,12 +66,9 @@ Apply this rule when writing any JavaScript component, plugin, or resource that 
    	fatal(...messages: any[]): void;
    	notify(...messages: any[]): void;
    	withTag(tag: string): TaggedLogger;
+   	status(options: StatusOptions): StatusLogger;
    }
-   ```
 
-   `TaggedLogger` methods may be `null`:
-
-   ```typescript
    interface TaggedLogger {
    	trace: ((...messages: any[]) => void) | null;
    	debug: ((...messages: any[]) => void) | null;
@@ -80,10 +77,36 @@ Apply this rule when writing any JavaScript component, plugin, or resource that 
    	error: ((...messages: any[]) => void) | null;
    	fatal: ((...messages: any[]) => void) | null;
    	notify: ((...messages: any[]) => void) | null;
+   	status(options: StatusOptions): StatusLogger;
    }
    ```
 
-4. **Know the log levels** — From least to most severe:
+4. **Enable console capture when porting existing code** — When `logging.console: true` is set, writes via `console.log`, `console.warn`, `console.error`, etc. are appended verbatim to `hdb.log`. Captured lines bypass `logger`'s level filter. Prefer `logger` directly in production code so that level filtering and tagging apply; console capture is intended for porting existing code and debugging.
+
+5. **Report component status with `status()`** — Call `logger.status(options)` or `taggedLogger.status(options)` and chain a log method to write a log entry and set a status in one call. Report status only when state changes, not on every request:
+
+   ```javascript
+   logger.status({ resolves: 'orders.upstream' }).info('Upstream accepting orders again');
+   logger.status({ problem: 'orders.upstream' }).error('Upstream rejecting orders');
+   ```
+
+   To set a status without writing a log entry, chain nothing:
+
+   ```javascript
+   logger.status({ problem: 'orders.backlog', level: 'warn', expires: 60 });
+   ```
+
+   `StatusLogger` methods are never `null`, even on a `TaggedLogger`. The status is recorded whether or not the log entry is written.
+
+   | Log method chained                         | Status set |
+   | ------------------------------------------ | ---------- |
+   | `fatal`, `error`                           | `error`    |
+   | `warn`, `notify`, `info`, `debug`, `trace` | `warning`  |
+   | any method, with `resolves`                | `healthy`  |
+
+6. **Name status keys by component** — Use dot-separated keys starting with your component name (e.g., `my-app.queue`) so the component tree shows them under your component. Each dot adds a level to the tree. A `problem` key stays until a `resolves` call replaces it, or use `expires` (seconds) for conditions that recover on their own.
+
+7. **Know the log levels** — From most verbose to least:
 
    | Level    | Description                                                          |
    | -------- | -------------------------------------------------------------------- |
@@ -97,13 +120,9 @@ Apply this rule when writing any JavaScript component, plugin, or resource that 
 
    The default log level is `warn`. Setting a level includes that level and all more-severe levels.
 
-5. **Enable console capture when porting existing code** — When `logging.console: true` is set, writes via `console.log`, `console.warn`, `console.error`, etc. are appended verbatim to `hdb.log`. Captured lines do **not** pass through `logger`'s level filter. Prefer `logger` directly in production code so that level filtering and tagging apply. Console capture is intended as a convenience for porting existing code and for debugging.
-
-6. **Know where logs are written** — All standard log output goes to `<ROOTPATH>/log/hdb.log` (default: `~/hdb/log/hdb.log`). To also log to `stdout`/`stderr`, set `logging.stdStreams: true`.
-
 ## Examples
 
-### Basic logging in a resource
+### Basic logging with `logger`
 
 ```javascript
 export class MyResource extends Resource {
@@ -128,7 +147,7 @@ export class MyResource extends Resource {
 }
 ```
 
-### Tagged logging with `withTag()`
+### Tagged logging with `withTag(`
 
 ```javascript
 const log = logger.withTag('my-resource');
@@ -155,17 +174,40 @@ export class MyResource extends Resource {
 }
 ```
 
-Tagged entries appear in `hdb.log` with the tag in the header:
+### Status reporting with state tracking
 
-```
-2023-03-09T14:25:05.269Z [info] [my-resource]: Updating record
+```javascript
+let upstreamFailing = false;
+
+export async function submitOrder(order) {
+	try {
+		await submitToUpstream(order);
+		if (upstreamFailing) {
+			upstreamFailing = false;
+			logger.status({ resolves: 'orders.upstream' }).info('Upstream accepting orders again');
+		}
+	} catch (error) {
+		logger.warn('Upstream order submission failed', error);
+		if (!upstreamFailing) {
+			upstreamFailing = true;
+			logger.status({ problem: 'orders.upstream' }).error('Upstream rejecting orders');
+		}
+		throw error;
+	}
+}
 ```
 
 ## Notes
 
-- All log output is written to `<ROOTPATH>/log/hdb.log`. The `logger` global writes to this file at the configured `logging.external` level.
+- All log output is written to `<ROOTPATH>/log/hdb.log` (default: `~/hdb/log/hdb.log`).
+- Each log entry follows the format: `<timestamp> [<thread>/<id>] [<level>] ...[<tags>]: <message>`
 - Log entry format for `logger`: `<timestamp> [<level>] [<thread>/<id>]: <message>`
 - Log entry format for `TaggedLogger`: `<timestamp> [<level>] [<tag>]: <message>`
-- `console.log` output is only forwarded to `hdb.log` when `logging.console: true` is explicitly set; it is not forwarded by default.
-- When logging to standard streams, run Harper in the foreground (`harper`, not `harper start`).
-- `TaggedLogger` is bound to the configured log level at creation time — always use `?.` on its methods.
+- To also log to `stdout`/`stderr`, set `logging.stdStreams: true`. When enabled, run Harper in the foreground (`harper`, not `harper start`).
+- `console.log` output is only forwarded to `hdb.log` when `logging.console: true` is set; it is not filtered by log level.
+- `TaggedLogger` does not have a `withTag()` method — only `MainLogger` does.
+- Always use `?.` optional chaining on `TaggedLogger` methods; they may be `null` for levels below the configured threshold.
+- `StatusLogger` methods are never `null` and are safe to call without `?.`.
+- Under `strictNullChecks`, call `status` as `logger.status!(...)` since the exported TypeScript `Logger` type declares it optional.
+- Pass only text and errors safe to display publicly to `status()` — never tokens, passwords, or record contents, as anyone who can call `get_status` reads both the message and the error.
+- Status keys are per-thread; a `resolves` call clears the key only on the calling thread.
